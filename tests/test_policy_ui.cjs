@@ -89,6 +89,7 @@ const fs = require('node:fs'), path = require('node:path'), http = require('node
    assert.equal(await approve.isDisabled(), true);
    assert.ok(Number(await approve.evaluate(el => getComputedStyle(el).opacity)) < 1);
    assert.match(await page.locator('#policy_review_values').textContent(),/redacted/);
+   assert.ok(await page.locator('#policy_review_summary .policy-review-group').count() >= 1, '审核必须按组列出设置');
    await page.locator('#policy_review_cancel').click();
    assert.equal(await page.evaluate(()=>window.p.writes.length),0);
   });

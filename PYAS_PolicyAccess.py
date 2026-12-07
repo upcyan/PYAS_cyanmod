@@ -366,12 +366,18 @@ class PolicyAccessMixin:
         except (OSError, ValueError, TypeError): return None
 
     def get_policy_defaults_preview(self):
+        # 默认策略在 store 生命周期内不会变,界面一就绪就会预取这条,之后再点
+        # 「审核」直接命中缓存,不必在引擎初始化占着桥的时候再走一次往返。
+        cached = getattr(self, '_policy_defaults_preview', None)
+        if cached is not None: return cached
         store = getattr(self, '_policy_store', None)
         if store is None: return {'available': False}
         values = policy_values(store.defaults)
         for key in ('api_key', 'ai_api_key', 'ai_api_key_enc'):
             if values.get(key): values[key] = '[redacted]'
-        return {'available': True, 'values': values}
+        result = {'available': True, 'values': values}
+        self._policy_defaults_preview = result
+        return result
 
     def get_policy_migration_preview(self):
         source = self._legacy_policy_candidate()

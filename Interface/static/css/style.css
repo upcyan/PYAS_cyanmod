@@ -2221,6 +2221,17 @@ body.resizing-active * {
     background: var(--bg-panel); color: var(--text-primary); box-shadow: 0 6px 24px rgba(0,0,0,.18);
 }
 .policy-status-panel p { margin: 6px 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.policy-status-line { display: flex; align-items: flex-start; gap: 8px; }
+.policy-status-line p { flex: 1 1 auto; }
+/* 准备审阅数据要看得见进度:没有它,"读设置"和"卡死"在界面上没有区别 */
+.policy-status-spinner {
+    display: none; flex: 0 0 auto; width: 14px; height: 14px; margin-top: 8px;
+    border: 2px solid var(--border-color); border-top-color: var(--accent-color);
+    border-radius: 50%; animation: policy-status-spin .9s linear infinite;
+}
+.policy-status-panel[data-phase="preparing"] .policy-status-spinner { display: block; }
+@keyframes policy-status-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .policy-status-spinner { animation-duration: 3s; } }
 .policy-status-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; }
 /* 策略未初始化时的锁定开关:必须与普通「关闭」一眼可辨 —— 2026-10-31
    升级案例里用户把禁用灰态全部读成「开关坏了/打不开」 */
@@ -2229,9 +2240,18 @@ body.resizing-active * {
 .policy-review-dialog {
     width: min(760px, calc(100vw - 40px)); max-height: calc(100vh - 40px);
     padding: 20px; border: 1px solid var(--border-color); border-radius: var(--radius-control);
-    background: var(--bg-panel); color: var(--text-primary);
+    background: var(--bg-panel); color: var(--text-primary); overflow: auto;
 }
 .policy-review-dialog::backdrop { background: rgba(0,0,0,.45); }
+/* 分组摘要让用户逐项看得懂,原始 JSON 折在 <details> 里保证一项不漏 */
+.policy-review-summary { max-height: 44vh; overflow: auto; display: grid; gap: 10px; margin: 12px 0;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-content: start; }
+.policy-review-group { padding: 8px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-control); }
+.policy-review-group h3 { margin: 0 0 4px; font-size: 13px; color: var(--text-secondary); font-weight: 600; }
+.policy-review-group ul { margin: 0; padding: 0; list-style: none; }
+.policy-review-group li { padding: 2px 0; font-size: 13px; line-height: 1.7; color: var(--text-secondary); overflow-wrap: anywhere; }
+.policy-review-group li.policy-review-on { color: var(--text-primary); }
+.policy-review-raw summary { cursor: pointer; font-size: 13px; color: var(--text-secondary); padding: 4px 0; }
 .policy-review-dialog pre { max-height: 48vh; overflow: auto; padding: 10px; background: var(--bg-hover); white-space: pre-wrap; overflow-wrap: anywhere; }
 .policy-review-dialog label { display: flex; align-items: center; gap: 8px; }
 .policy-status-actions .modern-btn:disabled {
