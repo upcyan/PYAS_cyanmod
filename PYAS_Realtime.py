@@ -25,6 +25,7 @@ from PYAS_WinAPI import (
     FILE_ATTRIBUTE_NORMAL,
     FILE_SCAN_DEBOUNCE_SECONDS,
     FILE_SCAN_RETRY_SECONDS,
+    FILE_SHARE_DELETE,
     FILE_SHARE_READ,
     GENERIC_READ,
     INVALID_HANDLE_VALUE,
@@ -760,11 +761,18 @@ class RealtimeMixin:
         self._schedule_file_task("scan", file_path, self.handle_new_file, delay)
 
     def _acquire_file_scan_gate(self, file_path):
+        """Take a read handle that blocks writes but never blocks rename.
+
+        只共享读会让下载器在收尾时失败:Edge/Chrome 先把内容写进 Temp 里的临时
+        文件,下载完成再改名成正式文件名;扫描句柄不共享删除,改名就要 delete
+        权限,于是报「另一程序正在使用此文件」(ERROR_SHARING_VIOLATION)。共享
+        删除但**不放共享写**:内容在哈希期间不会被改写,重命名/删除仍可用。
+        """
         ctypes.set_last_error(0)
         handle = self.kernel32.CreateFileW(
             file_path,
             GENERIC_READ,
-            FILE_SHARE_READ,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
             None,
             OPEN_EXISTING,
             FILE_ATTRIBUTE_NORMAL,

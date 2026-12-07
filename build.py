@@ -942,6 +942,8 @@ BUILD_CONTRACT_PATTERNS = (
     'test_policy_config_keys.py',
     'test_policy_relaunch.py',
     'test_write_owner_query.py',
+    # 扫描句柄的共享模式决定下载器能否改名收尾(Edge「另一程序正在使用此文件」)
+    'test_scan_share_mode.py',
 )
 
 

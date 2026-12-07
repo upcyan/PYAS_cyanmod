@@ -1,4 +1,5 @@
 from PYAS_Diagnostics import log_exception
+from PYAS_FileTrust import shared_read
 import os
 import re
 import io
@@ -902,7 +903,9 @@ class ToolsMixin(AutostartMixin, ProcessMixin, MaintenanceMixin, ThreatMixin):
         try:
             h = hashlib.sha256()
 
-            with open(file_path, "rb") as f:
+            # 扫描期哈希必须放行改名/删除:浏览器与安装器下载完靠重命名收尾,
+            # 普通 open() 只共享读写,会把它们卡成「另一程序正在使用此文件」。
+            with shared_read(file_path) as f:
                 for chunk in iter(lambda: f.read(block_size), b""):
                     h.update(chunk)
 
