@@ -24,7 +24,7 @@ SECTION = re.compile(r'^ {8}"([a-z]+)_switch":\s*\{\s*$', re.M)
 # 段内条目:`            "some_key": "值",`(12 空格缩进)
 ENTRY = re.compile(r'^ {12}"([A-Za-z0-9_]+)":', re.M)
 
-EXPECTED_SECTIONS = 11
+EXPECTED_SECTIONS = 12
 BASE = 'traditional'
 
 # 首屏/首页空态依赖的 key:缺一个就会在界面上露出内部标识

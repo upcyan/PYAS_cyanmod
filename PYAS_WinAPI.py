@@ -88,6 +88,15 @@ class PYAS_FULL_MESSAGE(ctypes.Structure):
     _fields_ = [("Header", FILTER_MESSAGE_HEADER), ("Data", PYAS_MESSAGE)]
 
 
+class PYAS_FULL_MESSAGE_V2(PYAS_FULL_MESSAGE):
+    _fields_ = [
+        ("Operations", ctypes.wintypes.ULONG),
+        ("Request", ctypes.wintypes.ULONG),
+        ("AccessMask", ctypes.wintypes.ULONG),
+        ("Signature", ctypes.wintypes.ULONG),
+    ]
+
+
 class PYAS_USER_MESSAGE(ctypes.Structure):
     _fields_ = [("Command", ctypes.wintypes.ULONG), ("Path", ctypes.wintypes.WCHAR * 1024)]
 
@@ -194,6 +203,8 @@ FILE_SCAN_RETRY_SECONDS = 0.25
 FILE_LOCK_RETRY_SECONDS = 0.5
 PYAS_CONNECTION_MAGIC = 0x53415950
 PYAS_CONNECTION_VERSION = 1
+PYAS_EVENT_DETAILS_CAPABILITY = 0x00000001
+PYAS_EVENT_DETAILS_SIGNATURE = 0x32594150
 PROCESS_VM_READ = 0x0010
 PROCESS_SUSPEND_RESUME = 0x0800
 PYAS_PROCESS_SCAN_ACCESS = (
@@ -215,6 +226,10 @@ class PYAS_CONNECTION_CONTEXT(ctypes.Structure):
         ("Magic", ctypes.wintypes.ULONG),
         ("ProcessId", ctypes.wintypes.ULONG),
     ]
+
+
+class PYAS_CONNECTION_CONTEXT_V2(PYAS_CONNECTION_CONTEXT):
+    _fields_ = [("Capabilities", ctypes.wintypes.ULONG)]
 
 
 class OVERLAPPED(ctypes.Structure):
@@ -586,6 +601,15 @@ class WindowsMixin:
             ctypes.c_size_t,
             ctypes.POINTER(ctypes.c_size_t),
         ]
+        self.kernel32.GetProcessTimes.argtypes = (
+            [ctypes.wintypes.HANDLE] + [ctypes.POINTER(ctypes.wintypes.FILETIME)] * 4
+        )
+        self.kernel32.GetProcessTimes.restype = ctypes.wintypes.BOOL
+        self.kernel32.LockFile.argtypes = [ctypes.wintypes.HANDLE] + [ctypes.wintypes.DWORD] * 4
+        self.kernel32.LockFile.restype = ctypes.wintypes.BOOL
+        self.kernel32.UnlockFile.argtypes = self.kernel32.LockFile.argtypes
+        self.kernel32.UnlockFile.restype = ctypes.wintypes.BOOL
+
         self.kernel32.QueryFullProcessImageNameW.restype = ctypes.wintypes.BOOL
         self.kernel32.QueryFullProcessImageNameW.argtypes = [
             ctypes.wintypes.HANDLE,

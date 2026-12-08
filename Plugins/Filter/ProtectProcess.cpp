@@ -105,7 +105,7 @@ static VOID RemoveProcessRelation(HANDLE ProcessId) {
     KeReleaseSpinLock(&g_ProcessRelationLock, OldIrql);
 }
 
-BOOLEAN GetProcessRelation(
+static BOOLEAN QueryProcessRelation(
     HANDLE ProcessId,
     PHANDLE ParentProcessId,
     PHANDLE CreatorProcessId
@@ -192,6 +192,20 @@ BOOLEAN GetProcessRelation(
     return TRUE;
 }
 
+BOOLEAN GetProcessRelation(HANDLE ProcessId, PHANDLE ParentProcessId, PHANDLE CreatorProcessId) {
+    if (ParentProcessId) *ParentProcessId = NULL;
+    if (CreatorProcessId) *CreatorProcessId = NULL;
+    if (!g_ProcessProtectionInitialized ||
+        InterlockedCompareExchange(&g_ProcessStopping, 0, 0) != 0 ||
+        !ExAcquireRundownProtection(&g_ProcessRundown)) {
+        return FALSE;
+    }
+
+    BOOLEAN Found = QueryProcessRelation(ProcessId, ParentProcessId, CreatorProcessId);
+    ExReleaseRundownProtection(&g_ProcessRundown);
+    return Found;
+}
+
 NTSTATUS InitializeProcessProtection() {
     if (g_ProcessProtectionInitialized) return STATUS_SUCCESS;
 
@@ -271,7 +285,8 @@ VOID ProcessNotifyCallbackEx(
                 RuleCode,
                 (ULONG)(ULONG_PTR)CreatorPid,
                 CreateInfo->ImageFileName->Buffer,
-                CreateInfo->ImageFileName->Length
+                CreateInfo->ImageFileName->Length,
+                OP_EXECUTE
             );
         }
 

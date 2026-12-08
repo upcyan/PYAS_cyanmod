@@ -95,7 +95,6 @@ class ScannerMixin(CloudQueueMixin):
                 first_launch = self.pyas_config.get("first_launch", True)
                 driver_enabled = self.pyas_config.get("driver_switch", False)
                 context_enabled = self.pyas_config.get("context_switch", True)
-                autostart_enabled = self.pyas_config.get("autostart_switch", True)
 
             with self.lock_update:
                 with self.lock_config:
@@ -429,6 +428,7 @@ class ScannerMixin(CloudQueueMixin):
             "arabic_switch": f"تم العثور على {count} فيروسات، تم فحص {scanned} ملفات، الوقت {elapsed} ثانية",
             "russian_switch": f"Найдено {count} вирусов, проверено {scanned} файлов, время {elapsed}с",
             "slovenian_switch": f"Najdenih {count} virusov, skeniranih {scanned} datotek, čas {elapsed}s",
+            "german_switch": f"{count} Viren gefunden, {scanned} Dateien gescannt, Dauer {elapsed}s",
         }
 
     def _is_scan_cancel_requested(self):
@@ -608,7 +608,7 @@ class ScannerMixin(CloudQueueMixin):
                 )
                 self.ui_queue.put(js_cmd)
 
-            self.write_log("INFO", "Scan Completed", detail=log_detail)
+            self.write_log("INFO", "Scan Summary", detail=log_detail)
 
     def stop_scan(self):
         with self.lock_virus:
@@ -777,7 +777,9 @@ class ScannerMixin(CloudQueueMixin):
                 )
 
                 if proc_key == target_key:
-                    self.kill_process(proc["pid"], expected_path=file_path)
+                    self._kill_process(
+                        proc["pid"], expected_path=file_path, created=proc.get("created")
+                    )
 
             try:
                 os.chmod(file_path, stat.S_IWRITE)
@@ -857,7 +859,7 @@ class ScannerMixin(CloudQueueMixin):
 
                     if path_key in proc_map:
                         for pid in proc_map[path_key]:
-                            self.kill_process(pid, expected_path=path)
+                            self._kill_process(pid, expected_path=path)
 
                     try:
                         os.chmod(path, stat.S_IWRITE)
@@ -918,6 +920,7 @@ class ScannerMixin(CloudQueueMixin):
             "arabic_switch": f"الفيروسات المتبقية {remaining}، تم حذف {len(deleted_paths)} ملفات.",
             "russian_switch": f"Осталось вирусов: {remaining}, удалено файлов: {len(deleted_paths)}.",
             "slovenian_switch": f"Preostalih virusov: {remaining}, izbrisanih datotek: {len(deleted_paths)}.",
+            "german_switch": f"Verbleibende Viren: {remaining}, gelöschte Dateien: {len(deleted_paths)}.",
         }
 
         self.evaluate_js_safe(

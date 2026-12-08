@@ -170,6 +170,7 @@
   <symbol id="i-chevron-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="var(--icon-stroke, 2)" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"></polyline></symbol>
   <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="var(--icon-stroke, 2)" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2Z"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="var(--icon-stroke, 2)" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
+  <symbol id="i-shredder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="var(--icon-stroke, 2)" stroke-linecap="round" stroke-linejoin="round"><path d="M7 12V3h7l3 3v6M14 3v4h3M4 12h16v4H4zM8 16v5m4-5v5m4-5v5"/></symbol>
   <symbol id="i-spinner" viewBox="0 0 50 50"><circle cx="25" cy="25" r="20" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><animate attributeName="stroke-dasharray" values="1,150;90,150;90,150" dur="1.5s" repeatCount="indefinite"/><animate attributeName="stroke-dashoffset" values="0;-35;-124" dur="1.5s" repeatCount="indefinite"/><animateTransform attributeName="transform" type="rotate" values="0 25 25;360 25 25" dur="2s" repeatCount="indefinite"/></circle></symbol>
 </svg>
 
@@ -190,7 +191,7 @@
         <div class="resize-edge" data-dir="se"></div>
     </div>
     <div class="app-container" style="opacity: 0; transition: opacity 0.5s ease;">
-        <header class="navigate-window pywebview-drag-region">
+        <header class="navigate-window pywebview-drag-region pyas-drag-region">
             <div class="title-group">
                 <div class="navigate-title" data-i18n="app_name">PYAS Security Cyanmod</div>
                 <span class="version-chip" id="title_version"></span>
@@ -454,17 +455,24 @@
                             </div>
                             <button class="icon-action-btn"><svg><use href="#i-chevron-right"/></svg></button>
                         </div>
-                        <div class="list-item" style="cursor: pointer;" data-target="netmon_window">
-                            <svg class="item-icon" aria-hidden="true" focusable="false"><use href="#i-activity"/></svg>
-                            <div class="item-info">
-                                <h2 data-i18n>流量監控</h2><p data-i18n>此選項可以實時監控網路流量</p>
-                            </div>
-                            <button class="icon-action-btn"><svg><use href="#i-chevron-right"/></svg></button>
-                        </div>
                         <div class="list-item" style="cursor: pointer;" data-target="whitelist_window">
                             <svg class="item-icon" aria-hidden="true" focusable="false"><use href="#i-clipboard-check"/></svg>
                             <div class="item-info">
                                 <h2 data-i18n>白名單</h2><p data-i18n>此選項可以查看並管理白名單</p>
+                            </div>
+                            <button class="icon-action-btn"><svg><use href="#i-chevron-right"/></svg></button>
+                        </div>
+                        <div class="list-item" style="cursor: pointer;" data-target="shredder_window">
+                            <svg class="item-icon" aria-hidden="true" focusable="false"><use href="#i-shredder"/></svg>
+                            <div class="item-info">
+                                <h2 data-i18n="manage_shredder">檔案粉碎</h2><p data-i18n="manage_shredder_desc">此選項可以批量強制粉碎檔案</p>
+                            </div>
+                            <button class="icon-action-btn"><svg><use href="#i-chevron-right"/></svg></button>
+                        </div>
+                        <div class="list-item" style="cursor: pointer;" data-target="netmon_window">
+                            <svg class="item-icon" aria-hidden="true" focusable="false"><use href="#i-activity"/></svg>
+                            <div class="item-info">
+                                <h2 data-i18n>流量監控</h2><p data-i18n>此選項可以實時監控網路流量</p>
                             </div>
                             <button class="icon-action-btn"><svg><use href="#i-chevron-right"/></svg></button>
                         </div>
@@ -648,6 +656,7 @@
                                 <option value="arabic_switch">العربية</option>
                                 <option value="russian_switch">Русский</option>
                                 <option value="slovenian_switch">Slovenščina</option>
+                                <option value="german_switch">Deutsch</option>
                             </select>
                         </div>
                         <div class="list-item">
@@ -957,6 +966,31 @@
                         <div class="spacer"></div>
                         <button class="action-btn modern-btn" id="shadow_restore_btn" data-i18n="shadow_act_restore">恢復勾選檔案</button>
                     </div>
+
+                </section>
+
+                <section id="shredder_window" class="page sub-page">
+                    <div class="sub-header-toolbar">
+                        <button class="icon-btn" data-target="tool_window"><svg><use href="#i-chevron-left"/></svg></button>
+                        <h2 data-i18n="manage_shredder">檔案粉碎</h2>
+                        <div class="spacer"></div>
+                        <div class="search-box">
+                            <svg><use href="#i-search"/></svg>
+                            <input type="text" data-i18n-placeholder="搜尋檔案..." placeholder="搜尋檔案...">
+                        </div>
+                        <div class="action-group modern-action-group">
+                            <select id="shredder_select" class="modern-select">
+                                <option value="none" selected disabled data-i18n="btn_select">選擇</option>
+                                <option value="add_file" data-i18n="btn_add_file">新增檔案</option>
+                                <option value="add_path" data-i18n="btn_add_path">新增路徑</option>
+                                <option value="view" data-i18n="btn_view_item">查看項目</option>
+                                <option value="remove" data-i18n="btn_remove_item">移除項目</option>
+                                <option value="unlock" data-i18n="btn_unlock_item">解鎖項目</option>
+                                <option value="shred" data-i18n="btn_shred_item">粉碎項目</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="manage-widget flex-grow"><ul class="manage-list"></ul></div>
                 </section>
 
                 <section id="quarantine_window" class="page sub-page">

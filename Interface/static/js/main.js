@@ -9,7 +9,7 @@ window.addEventListener('error', (e) => {
 });
 
 document.addEventListener('DOMContentLoaded', () => {
-    const { dict, langMap } = window.AppI18n;
+    const { dict, langMap, logActionAliases } = window.AppI18n;
 
     const appState = {
         lang: "english_switch",
@@ -161,7 +161,11 @@ document.addEventListener('DOMContentLoaded', () => {
     window.visualViewport?.addEventListener('resize', positionCustomSelect);
     window.visualViewport?.addEventListener('scroll', positionCustomSelect);
 
-    const getMsg = (key) => (dict[appState.lang] || dict["english_switch"])[key] || key;
+    const getMsg = (key) => {
+        const messages = dict[appState.lang] || dict["english_switch"];
+        const labelKey = logActionAliases.get(key) || key;
+        return Object.prototype.hasOwnProperty.call(messages, labelKey) ? messages[labelKey] : key;
+    };
 
     // 日志详情句式翻译:后端固定英文模板(内嵌路径/数字),按当前语言渲染成用户能懂的话;
     // 当前语言没有句式表时原样返回(其余语言回退英文原文)
@@ -234,6 +238,7 @@ document.addEventListener('DOMContentLoaded', () => {
         startup: [{key: 'type', label: 'col_type', flex: 0.5, isI18n: true}, {key: 'name', label: 'col_name', flex: 1.5}, {key: 'status', label: 'col_status', flex: 0.5, isI18n: true}, {key: 'path', label: 'col_path', flex: 3}],
         virus: [{key: 'label', label: 'col_type', flex: 1, isI18n: true}, {key: 'path', label: 'col_path', flex: 3}],
         pathOnly: [{key: 'path', label: 'col_path', flex: 1}],
+        shredder: [{key: 'path', label: 'col_path', flex: 1}],
         fileList: [{key: 'time_str', label: 'col_date', flex: 1.5}, {key: 'path', label: 'col_path', flex: 5}],
         junk: [{key: 'path', label: 'col_path', flex: 3}, {key: 'sizeStr', label: 'col_size', flex: 1}],
         popup: [{key: 'mode', label: 'col_status', flex: 0.7, isI18n: true}, {key: 'exe', label: 'col_prog', flex: 1}, {key: 'class', label: 'col_class', flex: 1}, {key: 'title', label: 'col_title', flex: 2}],
@@ -790,11 +795,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 空态里的「智能扫描」直接走同一条开扫路径
     document.getElementById('scan_empty_btn')?.addEventListener('click', () => triggerScan('smart'));
+    const requireCheckedItems = (selectId, count) => {
+        if (count > 0) return true;
+        updateCustomSelectUI(selectId, 'none');
+        window.pywebview?.api.show_alert(getMsg('title_prompt'), getMsg('msg_select_items_first'), 'info');
+        return false;
+    };
 
     const handleVirusActions = (action) => {
         if (!window.pywebview) return;
         const paths = Array.from(appState.virusMap.entries()).filter(([_, checked]) => checked).map(([p]) => p);
-        if (paths.length === 0) return;
+        if (!requireCheckedItems('scan_method_select', paths.length)) return;
 
         const actionGroup = document.getElementById('scan_action_group');
         actionGroup?.querySelectorAll('button').forEach(b => { b.disabled = true; });
@@ -830,7 +841,7 @@ document.addEventListener('DOMContentLoaded', () => {
         
         if (!blockFetch) {
             window.pywebview.api.get_process_list().then(procs => {
-                const mapped = procs.map(p => ({ name: p.name, pid: p.pid, path: (p.path && p.path !== "None" && p.path !== "Unknown") ? p.path : "path_unknown" }));
+                const mapped = procs.map(p => ({ name: p.name, pid: p.pid, created: p.created, path: (p.path && p.path !== "None" && p.path !== "Unknown") ? p.path : "path_unknown" }));
                 renderDataGrid('#taskmgr_window', mapped, cols.process, 'pid', false);
                 if (appState.taskmgrActive) appState.taskmgrTimer = setTimeout(fetchProcs, 1000);
             }).catch(() => { if (appState.taskmgrActive) appState.taskmgrTimer = setTimeout(fetchProcs, 1000); });
@@ -849,6 +860,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const mapped = list.map(item => ({
                     name: item.name,
                     pid: item.pid,
+                    created: item.created,
                     downStr: formatSize(item.down) + '/s',
                     down: item.down,
                     upStr: formatSize(item.up) + '/s',
@@ -949,6 +961,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (targetId === 'startup_window') fetchStartup();
         if (targetId === 'junk_window') fetchJunk();
+        if (targetId === 'shredder_window') refreshShredder();
         if (targetId === 'repair_window') fetchRepair();
 
         if (['whitelist_window', 'quarantine_window', 'popup_window', 'custom_protect_window'].includes(targetId)) refreshConfigLists();
@@ -2513,26 +2526,24 @@ document.addEventListener('DOMContentLoaded', () => {
                     widget.renderData();
                 }
             }
-            window.pywebview.api.manage_startup(checked, val).then(fetchStartup);
         }
+        window.pywebview.api.manage_startup(checked, val).then(fetchStartup);
         updateCustomSelectUI('startup_select', 'none');
     });
 
     document.getElementById('junk_select')?.addEventListener('change', (e) => {
         const val = e.target.value;
         const checked = getCheckedValues('#junk_window');
-        if (!window.pywebview) return;
-        
+        if (val === 'none' || !window.pywebview || !requireCheckedItems('junk_select', checked.length)) return;
+
         if (val === 'view') {
-            checked.forEach(path => window.pywebview.api.open_file_location(path));
+            viewSelectedItems(checked, checked.length);
         } else if (val === 'delete') {
-            if (checked.length > 0) {
-                window.pywebview.api.clean_system_junk(checked).then(size => {
-                    window.pywebview.api.show_alert(getMsg("title_prompt"), `${getMsg("msg_cleaned")}${formatSize(size)}`, "info");
-                    appState.junkList = appState.junkList.filter(item => !checked.includes(item.path));
-                    renderDataGrid('#junk_window', appState.junkList, cols.junk, 'path', true);
-                });
-            }
+            window.pywebview.api.clean_system_junk(checked).then(size => {
+                window.pywebview.api.show_alert(getMsg("title_prompt"), `${getMsg("msg_cleaned")}${formatSize(size)}`, "info");
+                appState.junkList = appState.junkList.filter(item => !checked.includes(item.path));
+                renderDataGrid('#junk_window', appState.junkList, cols.junk, 'path', true);
+            });
         }
         updateCustomSelectUI('junk_select', 'none');
     });
@@ -2541,7 +2552,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const val = e.target.value;
         if (val === 'repair') {
             const checked = getCheckedValues('#repair_window');
-            if (checked.length > 0 && window.pywebview) {
+            if (window.pywebview && requireCheckedItems('repair_select', checked.length)) {
                 window.pywebview.api.execute_system_repair(checked).then(() => {
                     window.pywebview.api.show_alert(getMsg("title_prompt"), getMsg("msg_repaired"), "info");
                     renderDataGrid('#repair_window', [], cols.repair, 'id', true);
@@ -2616,24 +2627,20 @@ document.addEventListener('DOMContentLoaded', () => {
                 });
             } else if (val === 'extract') {
                 const checked = getCheckedValues(`#${id}`);
-                if (checked.length > 0) {
-                    window.pywebview.api.select_folder().then(folder => {
-                        if (folder?.length > 0) {
-                            window.pywebview.api.extract_list_items(checked, folder[0]).then(success => {
-                                if (success) window.pywebview.api.show_alert(getMsg("title_prompt"), getMsg("msg_extract_success"), "info");
-                            });
-                        }
+                if (requireCheckedItems(selectId, checked.length)) {
+                    window.pywebview.api.extract_list_items(listKey, checked).then(success => {
+                        if (success) window.pywebview.api.show_alert(getMsg("title_prompt"), getMsg("msg_extract_success"), "info");
                     });
                 }
             } else if (val === 'remove') {
                 const checked = getCheckedValues(`#${id}`);
-                if (checked.length > 0) {
+                if (requireCheckedItems(selectId, checked.length)) {
                     const remove = id === 'popup_window' ? window.pywebview.api.remove_popup_rules(checked) : window.pywebview.api.remove_list_items(listKey, checked);
                     remove.then(refreshConfigLists);
                 }
             } else if (val === 'quarantine' || val === 'whitelist') {
                 const checked = getCheckedValues(`#${id}`);
-                if (checked.length > 0) {
+                if (requireCheckedItems(selectId, checked.length)) {
                     const targetKey = val === 'quarantine' ? 'quarantine' : 'white_list';
                     window.pywebview.api.manage_named_list(targetKey, checked, 'add').then(() => refreshConfigLists());
                 }
@@ -3962,6 +3969,7 @@ document.addEventListener('DOMContentLoaded', () => {
     renderDataGrid('#startup_window', [], cols.startup, 'id', false);
     renderDataGrid('#junk_window', [], cols.junk, 'path', true);
     renderDataGrid('#repair_window', [], cols.repair, 'id', true);
+    renderDataGrid('#shredder_window', [], cols.shredder, 'id', false);
     renderDataGrid('#whitelist_window', [], cols.fileList, 'path', false);
     renderDataGrid('#quarantine_window', [], cols.fileList, 'path', false);
     renderDataGrid('#custom_protect_window', [], cols.fileList, 'path', false);

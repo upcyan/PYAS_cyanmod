@@ -1,4 +1,5 @@
 from PYAS_Diagnostics import log_exception
+from PYAS_WindowsPaths import find_windows_tool, known_folder, machine_state_path, read_logon_status
 import os
 import io
 import csv
@@ -11,18 +12,277 @@ import uuid
 import subprocess
 import ctypes
 import ctypes.wintypes
+import tempfile
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from PYAS_LogTexts import LOG_TEXTS as _LT
 
 
 class AutostartMixin:
+    def _autostart_launcher_paths(self, sid=None):
+        local = getattr(self, "path_localappdata", None) or known_folder("local")
+        directory = os.path.join(local, "PYAS")
+        return (
+            machine_state_path("Autostart-" + sid + ".js") if sid else None,
+            os.path.join(directory, "AutostartCheck.json"),
+            os.path.join(directory, "AutostartStatus.json"),
+        )
+
+    def _autostart_launcher_script(self, sid, status_directory=None):
+        frozen = getattr(sys, "frozen", False)
+        values = {
+            "taskName": "PYAS_Security_ATS_" + sid,
+            "statusDirectory": status_directory,
+            "userSid": sid,
+            "executable": self.file_pyas if frozen else sys.executable,
+            "launchArguments": "-hide" if frozen else subprocess.list2cmdline([self.file_pyas, "-hide"]),
+            "workingDirectory": os.path.dirname(self.file_pyas),
+        }
+        return "".join("var " + key + " = " + json.dumps(value) + ";\n" for key, value in values.items()) + r"""
+(function () {
+    var check = WScript.Arguments.length > 0 && WScript.Arguments.Item(0) === "--check";
+    var token = WScript.Arguments.length > 1 ? WScript.Arguments.Item(1) : "";
+    var fso = new ActiveXObject("Scripting.FileSystemObject");
+    var directory = statusDirectory || fso.GetParentFolderName(WScript.ScriptFullName);
+    var path = fso.BuildPath(directory, check ? "AutostartCheck.json" : "AutostartStatus.json");
+    var restored = false;
+    function getTask(service) {
+        var folder = service.GetFolder("\\");
+        try {
+            return folder.GetTask(taskName);
+        } catch (missing) {
+            if (check || (missing.number >>> 0) !== 0x80070002) { throw missing; }
+        }
+        var definition = service.NewTask(0);
+        definition.RegistrationInfo.Description = "PYAS elevated autostart for the signed-in user";
+        definition.Principal.UserId = userSid;
+        definition.Principal.LogonType = 3;
+        definition.Principal.RunLevel = 1;
+        var trigger = definition.Triggers.Create(9);
+        trigger.UserId = userSid;
+        trigger.Delay = "PT10S";
+        trigger.Enabled = true;
+        var action = definition.Actions.Create(0);
+        action.Path = executable;
+        action.Arguments = launchArguments;
+        action.WorkingDirectory = workingDirectory;
+        var settings = definition.Settings;
+        settings.Enabled = true;
+        settings.AllowDemandStart = true;
+        settings.DisallowStartIfOnBatteries = false;
+        settings.StopIfGoingOnBatteries = false;
+        settings.ExecutionTimeLimit = "PT0S";
+        settings.MultipleInstances = 2;
+        settings.RestartCount = 3;
+        settings.RestartInterval = "PT1M";
+        var task = folder.RegisterTaskDefinition(taskName, definition, 6, userSid, null, 3,
+            "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;" + userSid + ")");
+        restored = true;
+        return task;
+    }
+    function quote(value) {
+        return '"' + String(value).replace(/[\x00-\x1f\\"]/g, function (c) {
+            return "\\u" + ("0000" + c.charCodeAt(0).toString(16)).slice(-4);
+        }) + '"';
+    }
+    function report(ok, attempts, error, result) {
+        try {
+            if (statusDirectory && !fso.FolderExists(directory)) { fso.CreateFolder(directory); }
+            var output = fso.CreateTextFile(path, true, true);
+            output.Write('{"mode":' + quote(check ? "check" : "launch") +
+                ',"token":' + quote(token) + ',"taskName":' + quote(taskName) +
+                ',"ok":' + (ok ? "true" : "false") + ',"attempts":' + attempts +
+                ',"restored":' + (restored ? "true" : "false") +
+                ',"lastTaskResult":' + result + ',"error":' + quote(error) +
+                ',"timestamp":' + new Date().getTime() + '}');
+            output.Close();
+        } catch (ignored) {}
+    }
+    var error = "";
+    for (var attempt = 1; attempt <= (check ? 1 : 12); attempt++) {
+        try {
+            var service = new ActiveXObject("Schedule.Service");
+            service.Connect();
+            var task = getTask(service);
+            if (!task.Enabled) { throw new Error("The PYAS startup task is disabled"); }
+            if (!check) { task.Run(""); }
+            report(true, attempt, "", task.LastTaskResult);
+            WScript.Quit(check ? 42 : 0);
+            return;
+        } catch (failure) {
+            if (!check && (failure.number >>> 0) === 0x8004131f) {
+                report(true, attempt, "Already running", 267009);
+                WScript.Quit(0);
+                return;
+            }
+            error = "0x" + ("00000000" + (failure.number >>> 0).toString(16)).slice(-8) +
+                ": " + (failure.description || failure.message || String(failure));
+            if (!check && attempt < 12) { WScript.Sleep(2000); }
+        }
+    }
+    report(false, check ? 1 : 12, error, -1);
+    WScript.Quit(1);
+})();
+"""
+
+    def _run_autostart_launcher_check(self, host, script_path, token):
+        wt = ctypes.wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        security = ctypes.WinDLL("advapi32", use_last_error=True)
+
+        class SidAndAttributes(ctypes.Structure):
+            _fields_ = [("sid", wt.LPVOID), ("attributes", wt.DWORD)]
+
+        class StartupInfo(ctypes.Structure):
+            _fields_ = [
+                ("size", wt.DWORD), ("reserved", wt.LPWSTR), ("desktop", wt.LPWSTR),
+                ("title", wt.LPWSTR), ("x", wt.DWORD), ("y", wt.DWORD),
+                ("width", wt.DWORD), ("height", wt.DWORD), ("columns", wt.DWORD),
+                ("rows", wt.DWORD), ("fill", wt.DWORD), ("flags", wt.DWORD),
+                ("show", wt.WORD), ("reserved_size", wt.WORD), ("reserved_bytes", wt.LPVOID),
+                ("stdin", wt.HANDLE), ("stdout", wt.HANDLE), ("stderr", wt.HANDLE),
+            ]
+
+        class ProcessInfo(ctypes.Structure):
+            _fields_ = [
+                ("process", wt.HANDLE), ("thread", wt.HANDLE),
+                ("process_id", wt.DWORD), ("thread_id", wt.DWORD),
+            ]
+
+        kernel.GetCurrentProcess.restype = wt.HANDLE
+        kernel.CloseHandle.argtypes = [wt.HANDLE]
+        kernel.LocalFree.argtypes = [wt.HANDLE]
+        kernel.LocalFree.restype = wt.HANDLE
+        kernel.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+        kernel.WaitForSingleObject.restype = wt.DWORD
+        kernel.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+        kernel.TerminateProcess.argtypes = [wt.HANDLE, wt.UINT]
+        security.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE)]
+        security.ConvertStringSidToSidW.argtypes = [wt.LPCWSTR, ctypes.POINTER(wt.LPVOID)]
+        security.GetTokenInformation.argtypes = [
+            wt.HANDLE, ctypes.c_int, wt.LPVOID, wt.DWORD, ctypes.POINTER(wt.DWORD),
+        ]
+        security.GetSidSubAuthorityCount.argtypes = [wt.LPVOID]
+        security.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+        security.GetSidSubAuthority.argtypes = [wt.LPVOID, wt.DWORD]
+        security.GetSidSubAuthority.restype = ctypes.POINTER(wt.DWORD)
+        security.GetLengthSid.argtypes = [wt.LPVOID]
+        security.GetLengthSid.restype = wt.DWORD
+        security.CreateRestrictedToken.argtypes = [
+            wt.HANDLE, wt.DWORD, wt.DWORD, ctypes.POINTER(SidAndAttributes),
+            wt.DWORD, wt.LPVOID, wt.DWORD, wt.LPVOID, ctypes.POINTER(wt.HANDLE),
+        ]
+        security.SetTokenInformation.argtypes = [wt.HANDLE, ctypes.c_int, wt.LPVOID, wt.DWORD]
+        security.CreateProcessAsUserW.argtypes = [
+            wt.HANDLE, wt.LPCWSTR, wt.LPWSTR, wt.LPVOID, wt.LPVOID, wt.BOOL,
+            wt.DWORD, wt.LPVOID, wt.LPCWSTR, ctypes.POINTER(StartupInfo),
+            ctypes.POINTER(ProcessInfo),
+        ]
+
+        current = wt.HANDLE()
+        restricted = wt.HANDLE()
+        administrators = wt.LPVOID()
+        medium = wt.LPVOID()
+        process = ProcessInfo()
+        try:
+            token_access = 0x0001 | 0x0002 | 0x0008 | 0x0080
+            if not security.OpenProcessToken(kernel.GetCurrentProcess(), token_access, ctypes.byref(current)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if not security.ConvertStringSidToSidW("S-1-5-32-544", ctypes.byref(administrators)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if not security.ConvertStringSidToSidW("S-1-16-8192", ctypes.byref(medium)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            disabled = SidAndAttributes(administrators, 0)
+            disable_max_privilege = 0x0001
+            lua_token = 0x0004
+            if not security.CreateRestrictedToken(
+                current, disable_max_privilege | lua_token, 1, ctypes.byref(disabled),
+                0, None, 0, None, ctypes.byref(restricted),
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            token_integrity_level = 25
+            size = wt.DWORD()
+            security.GetTokenInformation(restricted, token_integrity_level, None, 0, ctypes.byref(size))
+            if ctypes.get_last_error() != 122 or not size.value:
+                raise ctypes.WinError(ctypes.get_last_error())
+            label = ctypes.create_string_buffer(size.value)
+            if not security.GetTokenInformation(
+                restricted, token_integrity_level, label, size, ctypes.byref(size),
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            label_sid = SidAndAttributes.from_buffer(label).sid
+            authority = security.GetSidSubAuthorityCount(label_sid).contents.value - 1
+            level = security.GetSidSubAuthority(label_sid, authority).contents.value
+            if level > 0x2000:
+                integrity = SidAndAttributes(medium, 0x00000020)
+                if not security.SetTokenInformation(
+                    restricted, token_integrity_level, ctypes.byref(integrity),
+                    ctypes.sizeof(integrity) + security.GetLengthSid(medium),
+                ):
+                    raise ctypes.WinError(ctypes.get_last_error())
+
+            arguments = [host, "//B", "//Nologo", "//E:JScript", script_path, "--check", token]
+            command = ctypes.create_unicode_buffer(subprocess.list2cmdline(arguments))
+            startup = StartupInfo()
+            startup.size = ctypes.sizeof(startup)
+            startup.desktop = r"winsta0\default"
+            if not security.CreateProcessAsUserW(
+                restricted, host, command, None, None, False, 0,
+                None, os.path.dirname(host), ctypes.byref(startup), ctypes.byref(process),
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            wait_status = kernel.WaitForSingleObject(process.process, 15000)
+            if wait_status == 0x00000102:
+                kernel.TerminateProcess(process.process, 1)
+                raise TimeoutError("The silent logon launcher check timed out")
+            if wait_status != 0:
+                raise ctypes.WinError(ctypes.get_last_error())
+            exit_code = wt.DWORD()
+            if not kernel.GetExitCodeProcess(process.process, ctypes.byref(exit_code)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return exit_code.value
+        finally:
+            for handle in (process.thread, process.process, restricted.value, current.value):
+                if handle:
+                    kernel.CloseHandle(handle)
+            for sid in (medium.value, administrators.value):
+                if sid:
+                    kernel.LocalFree(sid)
+
     def _set_registry_autostart(self, enable):
         run_key = r"Software\Microsoft\Windows\CurrentVersion\Run"
         value_name = "PYAS_Security"
 
         if enable:
-            command = f'"{self.file_pyas}" -hide'
+            sid = self._get_autostart_user_sid()
+            host = find_windows_tool("wscript.exe", logon=True)
+            if not host:
+                raise OSError("The silent logon launcher host is unavailable")
+            script_path, _, status_path = self._autostart_launcher_paths(sid)
+            command = f'"{host}" //B //Nologo //E:JScript "{script_path}"'
+            if len(command) > 260:
+                raise OSError("The silent logon launcher command exceeds 260 characters")
+            directory = os.path.dirname(script_path)
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-16", newline="\n", dir=directory,
+                    suffix=".js", delete=False,
+                ) as output:
+                    temporary = output.name
+                    output.write(self._autostart_launcher_script(sid, os.path.dirname(status_path)))
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.replace(temporary, script_path)
+                temporary = None
+            finally:
+                if temporary is not None:
+                    os.unlink(temporary)
+            token = uuid.uuid4().hex
+            exit_code = self._run_autostart_launcher_check(host, script_path, token)
+            if exit_code != 42:
+                raise OSError(f"Silent logon launcher check failed (exit code {exit_code})")
             return self._reg_write(
                 winreg.HKEY_CURRENT_USER, run_key, value_name, winreg.REG_SZ, command
             )
@@ -33,13 +293,34 @@ class AutostartMixin:
                     winreg.DeleteValue(reg, value_name)
                 except FileNotFoundError:
                     pass
-
             return True
         except FileNotFoundError:
             return True
         except Exception:
-            log_exception("PYAS_Autostart.AutostartMixin._set_registry_autostart:25")
+            log_exception("PYAS_Autostart.AutostartMixin._set_registry_autostart")
             return False
+
+    def initialize_autostart(self):
+        try:
+            _, _, status_path = self._autostart_launcher_paths()
+            status = read_logon_status(status_path)
+            if isinstance(status, dict) and status.get("mode") == "launch":
+                self.write_log(
+                    "INFO" if status.get("ok") is True else "WARN",
+                    "Autostart Launch", detail=json.dumps(status, ensure_ascii=False),
+                    success=status.get("ok") is True,
+                )
+        except (OSError, ValueError):
+            pass
+        with self.lock_update:
+            with self.lock_config:
+                enabled = self.pyas_config.get("autostart_switch", True)
+            if not self.manage_autostart(enabled):
+                self.write_log(
+                    "WARN", "System",
+                    detail="Autostart verification failed; keeping the requested setting for the next launch",
+                    success=False,
+                )
 
     def _get_autostart_user_sid(self):
         user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -121,7 +402,7 @@ class AutostartMixin:
 
             kernel32.CloseHandle(process)
 
-    def _autostart_task_script(self, enable, sid):
+    def _autostart_task_script(self, enable, sid, backup_directory=None):
         executable = self.file_pyas if getattr(sys, "frozen", False) else sys.executable
         arguments = (
             "-hide"
@@ -131,10 +412,10 @@ class AutostartMixin:
         quote = lambda value: "'" + value.replace("'", "''") + "'"
         values = (
             "$ErrorActionPreference = 'Stop'; "
-            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); "
             f"$Sid = {quote(sid)}; $Executable = {quote(os.path.normpath(executable))}; "
             f"$Arguments = {quote(arguments)}; $WorkingDirectory = {quote(os.path.dirname(self.file_pyas))}; "
             f"$Enable = {'$true' if enable else '$false'}; "
+            f"$BackupDirectory = {quote(backup_directory or '')}; "
         )
         return (
             values
@@ -161,10 +442,38 @@ function Find-Task($Name) {
     return $null
 }
 function Save-Task($Task) {
-    $BackupDirectory = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'PYAS\StartupTasks'
-    [IO.Directory]::CreateDirectory($BackupDirectory) | Out-Null
     $BackupPath = Join-Path $BackupDirectory ($Task.Name + '-' + [Guid]::NewGuid().ToString('N') + '.xml')
     [IO.File]::WriteAllText($BackupPath, $Task.Xml, [Text.Encoding]::UTF8)
+}
+function Get-TaskSecurity($Task) {
+    $Sddl = if ($Task) { $Task.GetSecurityDescriptor(4) } else { 'D:(A;;FA;;;SY)(A;;FA;;;BA)' }
+    $Raw = [Security.AccessControl.RawSecurityDescriptor]::new($Sddl)
+    $Aces = @($Raw.DiscretionaryAcl)
+    $ExplicitDeny = @($Aces | Where-Object { -not $_.IsInherited -and $_.AceQualifier -eq [Security.AccessControl.AceQualifier]::AccessDenied })
+    $ExplicitOther = @($Aces | Where-Object { -not $_.IsInherited -and $_.AceQualifier -ne [Security.AccessControl.AceQualifier]::AccessDenied })
+    $Inherited = @($Aces | Where-Object { $_.IsInherited })
+    $Ordered = [Security.AccessControl.RawAcl]::new($Raw.DiscretionaryAcl.Revision, $Aces.Count)
+    foreach ($Ace in ($ExplicitDeny + $ExplicitOther + $Inherited)) {
+        $Ordered.InsertAce($Ordered.Count, $Ace)
+    }
+    $Raw.DiscretionaryAcl = $Ordered
+    $Security = [Security.AccessControl.CommonSecurityDescriptor]::new($false, $false, $Raw)
+    $Security.DiscretionaryAcl.AddAccess(
+        [Security.AccessControl.AccessControlType]::Allow,
+        [Security.Principal.SecurityIdentifier]::new($Sid), 0x1200a9,
+        [Security.AccessControl.InheritanceFlags]::None,
+        [Security.AccessControl.PropagationFlags]::None)
+    return $Security.GetSddlForm([Security.AccessControl.AccessControlSections]::Access)
+}
+function Test-TaskAccess($Task) {
+    $Security = [Security.AccessControl.RawSecurityDescriptor]::new($Task.GetSecurityDescriptor(4))
+    foreach ($Ace in $Security.DiscretionaryAcl) {
+        if ($Ace.AceType -eq [Security.AccessControl.AceType]::AccessAllowed -and
+            $Ace.SecurityIdentifier.Value -eq $Sid -and ($Ace.AccessMask -band 0x1200a9) -eq 0x1200a9) {
+            return $true
+        }
+    }
+    return $false
 }
 function Test-Task($Task) {
     if (-not $Task -or -not $Task.Enabled) { return $false }
@@ -180,11 +489,13 @@ function Test-Task($Task) {
         $Trigger.Type -eq 9 -and $Trigger.Enabled -and (Resolve-Sid $Trigger.UserId) -eq $Sid -and
         $Trigger.Delay -eq 'PT10S' -and -not $Settings.DisallowStartIfOnBatteries -and
         -not $Settings.StopIfGoingOnBatteries -and $Settings.ExecutionTimeLimit -eq 'PT0S' -and
-        $Settings.MultipleInstances -eq 2 -and $Settings.RestartCount -eq 3 -and
-        $Settings.RestartInterval -eq 'PT1M')
+        $Settings.AllowDemandStart -and $Settings.MultipleInstances -eq 2 -and
+        $Settings.RestartCount -eq 3 -and
+        $Settings.RestartInterval -eq 'PT1M' -and (Test-TaskAccess $Task))
 }
 $Existing = Find-Task $TaskName
 $ExistingXml = if ($Existing) { $Existing.Xml } else { $null }
+$ExistingSecurity = if ($Existing) { $Existing.GetSecurityDescriptor(4) } else { $null }
 if ($Enable) {
     if (-not (Test-Task $Existing)) {
         if ($Existing) { Save-Task $Existing }
@@ -202,6 +513,7 @@ if ($Enable) {
         $Action.Arguments = $Arguments
         $Action.WorkingDirectory = $WorkingDirectory
         $Definition.Settings.Enabled = $true
+        $Definition.Settings.AllowDemandStart = $true
         $Definition.Settings.DisallowStartIfOnBatteries = $false
         $Definition.Settings.StopIfGoingOnBatteries = $false
         $Definition.Settings.ExecutionTimeLimit = 'PT0S'
@@ -209,12 +521,12 @@ if ($Enable) {
         $Definition.Settings.RestartCount = 3
         $Definition.Settings.RestartInterval = 'PT1M'
         try {
-            $Folder.RegisterTaskDefinition($TaskName, $Definition, 6, $Sid, $null, 3) | Out-Null
+            $Folder.RegisterTaskDefinition($TaskName, $Definition, 6, $Sid, $null, 3, (Get-TaskSecurity $Existing)) | Out-Null
             if (-not (Test-Task (Find-Task $TaskName))) { throw 'Autostart task verification failed' }
         } catch {
             $Failure = $_
             if ($Existing) {
-                $Folder.RegisterTask($TaskName, $ExistingXml, 6, $Sid, $null, 3) | Out-Null
+                $Folder.RegisterTask($TaskName, $ExistingXml, 6, $Sid, $null, 3, $ExistingSecurity) | Out-Null
             } else {
                 $Created = Find-Task $TaskName
                 if ($Created) { $Folder.DeleteTask($TaskName, 0) }
@@ -377,8 +689,12 @@ if ($Legacy -and (Resolve-Sid $Legacy.Definition.Principal.UserId) -eq $Sid -and
 
     def _manage_task_autostart(self, enable):
         try:
+            if not self._set_registry_autostart(False):
+                raise OSError("The previous logon command could not be removed")
+            stage = "configure the scheduled task"
             sid = self._get_autostart_user_sid()
-            command = self._autostart_task_script(enable, sid)
+            backup_directory = machine_state_path("StartupTasks", directory=True)
+            command = self._autostart_task_script(enable, sid, backup_directory)
             result = self._run_powershell(
                 command,
                 capture_output=True,
@@ -408,8 +724,9 @@ if ($Legacy -and (Resolve-Sid $Legacy.Definition.Principal.UserId) -eq $Sid -and
             ):
                 raise OSError("Autostart task readback did not match the requested state")
 
-            if not self._set_registry_autostart(False):
-                raise OSError("The legacy HKCU Run entry could not be removed")
+            stage = "check and install the silent logon launcher"
+            if enable and not self._set_registry_autostart(True):
+                raise OSError("The silent logon launcher could not be installed")
 
             self.autostart_mode = "task" if enable else "disabled"
             self.write_log(
@@ -423,7 +740,7 @@ if ($Legacy -and (Resolve-Sid $Legacy.Definition.Principal.UserId) -eq $Sid -and
         except Exception as e:
             log_exception("PYAS_Autostart.AutostartMixin.manage_autostart:201")
             self.autostart_mode = "unavailable"
-            self.write_log("WARN", "manage_autostart", detail=str(e), success=False)
+            self.write_log("WARN", "manage_autostart", detail=f"{stage}: {e}", success=False)
             return False
 
     def _elevated_task_command(self, enable, sid, result_path):
@@ -824,7 +1141,22 @@ if ($Legacy -and (Resolve-Sid $Legacy.Definition.Principal.UserId) -eq $Sid -and
         return items
 
     def manage_startup(self, items, action):
+        if action not in ("enable", "disable", "delete") or not isinstance(items, (list, tuple)):
+            return False
+
+        if not items:
+            return True
+
+        try:
+            available_ids = {item["id"] for item in self.get_startup_list()}
+        except Exception:
+            log_exception("PYAS_Autostart.AutostartMixin.manage_startup")
+            return False
+
         def process_item(item_id):
+            if not isinstance(item_id, str) or item_id not in available_ids:
+                return False
+
             try:
                 parts = item_id.split("|", 3)
                 stype = parts[0]

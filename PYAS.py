@@ -5,6 +5,10 @@ if __name__ == '__main__' and len(_policy_sys.argv) == 2 and _policy_sys.argv[1]
 if __name__ == '__main__' and len(_policy_sys.argv) > 1 and _policy_sys.argv[1] == '--pyas-policy-helper':
     from PYAS_PolicyWindows import helper_main as _policy_helper_main
     raise SystemExit(_policy_helper_main(_policy_sys.argv[2:]))
+if __name__ == "__main__":
+    from PYAS_Bootstrap import neutralize_onefile_parent
+
+    _onefile_parent_guard = neutralize_onefile_parent()
 
 from PYAS_Diagnostics import log_exception, bind_report_logging
 import os
@@ -23,16 +27,36 @@ from PYAS_MenuState import MenuRegistrationState
 from PYAS_Startup import (
     bootstrap_startup,
     check_webview_dependencies,
+    configure_webview_environment,
+    is_web_url,
+    select_webview_profile,
     prepare_webview_profile,
     restart_with_new_webview_profile,
     wait_for_recovery_parent,
 )
 
 STARTUP_LOG_PATH = bootstrap_startup() if __name__ == "__main__" else None
-import msvcrt
+if __name__ == "__main__" and _onefile_parent_guard["status"] != "not_applicable":
+    logging.getLogger("PYAS.Startup").log(
+        logging.INFO if _onefile_parent_guard["status"] == "closed" else logging.WARNING,
+        "Onefile parent window mitigation: %s", _onefile_parent_guard,
+    )
+
 import winreg
 import pystray
+from PYAS_Tray import RetryingTrayIcon
+from PYAS_WindowDrag import enable_native_drag
 import subprocess
+if __name__ == "__main__":
+    configure_webview_environment()
+    # Chromium 会把「被遮挡/最小化」的窗口当成不可见并停掉渲染,还原后要过一两秒
+    # 才重新合成 —— 实测录屏里是 1.6s 的空白(只剩背景和分隔线)。
+    # 关掉遮挡计算与后台节流,窗口一还原就能立刻出画面;代理放行由
+    # configure_webview_environment 统一设置,这里只追加渲染相关参数。
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] += (
+        " --disable-features=CalculateNativeWinOcclusion"
+        " --disable-backgrounding-occluded-windows"
+    )
 import webview
 import webbrowser
 import ctypes
@@ -82,6 +106,8 @@ PYAS_MESSAGE_QUIT = 4
 PYAS_MESSAGE_DRIVER_UNLOAD = 5
 PYAS_MESSAGE_DRIVER_UNINSTALL = 6
 PYAS_MAINTENANCE_MESSAGE = 0x8000 + 0x501
+PYAS_SHOW_MESSAGE = 0x8000 + 0x502
+MSGFLT_ALLOW = 1
 MSGFLT_REMOVE = 2
 MSGFLT_DISALLOW = 2
 PYAS_MAINTENANCE_COMMANDS = frozenset(
@@ -139,6 +165,10 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
         self.load_config()
         self.load_logs()
         bind_report_logging(self)
+        if not any(
+            arg in self.args_pyas for arg in ("-quit", "-driver-unload", "-driver-uninstall")
+        ):
+            self.initialize_autostart()
 
     def find_existing_window(self, timeout=2.0):
         deadline = time.monotonic() + timeout
@@ -174,6 +204,15 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                 log_exception("MainMixin.send_maintenance_message")
                 return False
 
+        if message_id == PYAS_MESSAGE_SHOW:
+            try:
+                return bool(self.user32.SendMessageTimeoutW(
+                    hwnd, PYAS_SHOW_MESSAGE, 0, None, PYAS_SEND_MESSAGE_FLAGS, timeout, None
+                ))
+            except Exception:
+                log_exception("MainMixin.send_show_message")
+                return False
+
         cds = COPYDATASTRUCT()
         cds.dwData = message_id
         buffer = None
@@ -188,11 +227,11 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
             cds.lpData = None
 
         try:
-            return bool(
-                self.user32.SendMessageTimeoutW(
-                    hwnd, WM_COPYDATA, 0, ctypes.byref(cds), PYAS_SEND_MESSAGE_FLAGS, timeout, None
-                )
-            )
+            handled = ctypes.c_size_t()
+            return bool(self.user32.SendMessageTimeoutW(
+                hwnd, WM_COPYDATA, 0, ctypes.byref(cds), PYAS_SEND_MESSAGE_FLAGS, timeout,
+                ctypes.byref(handled),
+            )) and bool(handled.value)
         except Exception:
             log_exception("PYAS._MainMixin.send_existing_window_message:96")
             return False
@@ -238,6 +277,13 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
         maintenance_request = any(
             arg in self.args_pyas for arg in ("-quit", "-driver-uninstall", "-driver-unload")
         )
+        if (
+            not maintenance_request
+            and "-scan" not in self.args_pyas
+            and any(arg in self.args_pyas for arg in ("-h", "-hide"))
+        ):
+            return 0
+
         hwnd = self.find_existing_window(timeout=10.0 if maintenance_request else 2.0)
 
         if not hwnd:
@@ -323,6 +369,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                 "arabic_switch": "فتح PYAS",
                 "russian_switch": "Открыть PYAS",
                 "slovenian_switch": "Odpri PYAS",
+                "german_switch": "PYAS öffnen",
             },
             "optimize_mem": {
                 "traditional_switch": "一鍵加速",
@@ -336,6 +383,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                 "arabic_switch": "تسريع",
                 "russian_switch": "Ускорение",
                 "slovenian_switch": "Optimizacija",
+                "german_switch": "Speicheroptimierung",
             },
             "check_update": {
                 "traditional_switch": "檢查更新",
@@ -349,6 +397,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                 "arabic_switch": "التحقق من التحديثات",
                 "russian_switch": "Проверить обновления",
                 "slovenian_switch": "Preveri posodobitve",
+                "german_switch": "Nach Updates suchen",
             },
             "exit_app": {
                 "traditional_switch": "退出防護",
@@ -362,6 +411,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                 "arabic_switch": "خروج من الحماية",
                 "russian_switch": "Выйти из защиты",
                 "slovenian_switch": "Izhod iz zaščite",
+                "german_switch": "Schutz beenden",
             },
         }
         return self._loc(texts.get(key, {}))
@@ -377,8 +427,9 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                 pass
 
     def show_tray(self):
-        if self.tray_icon is not None:
-            return
+        with self.lock_config:
+            if self.tray_icon is not None or getattr(self, "closing", False):
+                return
 
         menu = pystray.Menu(
             pystray.MenuItem(
@@ -390,7 +441,9 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
             ),
             pystray.MenuItem(lambda item: self.get_tray_text("exit_app"), self.close),
         )
-        self.tray_icon = pystray.Icon("PYAS", self.get_app_icon(), "PYAS Security Cyanmod", menu)
+        self.tray_icon = RetryingTrayIcon(
+            "PYAS", self.get_app_icon(), "PYAS Security Cyanmod", menu, icon_loader=self.get_app_icon
+        )
         # 通知(气泡/toast)点击 → 打开主界面:Windows 在任务栏回调消息里以
         # NIN_BALLOONUSERCLICK(0x0406) 报告通知点击,pystray 的 _on_notify
         # 不处理该事件 —— 替换其消息表条目补上,其余事件原样交回。
@@ -440,6 +493,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                     "arabic_switch": "خطأ",
                     "russian_switch": "Ошибка",
                     "slovenian_switch": "Napaka",
+                    "german_switch": "Fehler",
                 }
             )
 
@@ -456,6 +510,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                     "arabic_switch": "تلميح",
                     "russian_switch": "Подсказка",
                     "slovenian_switch": "Namig",
+                    "german_switch": "Hinweis",
                 }
             )
 
@@ -472,6 +527,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                     "arabic_switch": "فشل التحقق من التحديثات",
                     "russian_switch": "Ошибка проверки обновлений",
                     "slovenian_switch": "Preverjanje posodobitev ni uspelo",
+                    "german_switch": "Updateprüfung fehlgeschlagen",
                 }
             )
 
@@ -488,6 +544,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                     "arabic_switch": "تم العثور على إصدار جديد",
                     "russian_switch": "Найдена новая версия",
                     "slovenian_switch": "Najdena nova različica",
+                    "german_switch": "Neue Version gefunden",
                 }
             )
 
@@ -504,6 +561,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                     "arabic_switch": "أنت تستخدم أحدث إصدار حاليًا",
                     "russian_switch": "Установлена последняя версия",
                     "slovenian_switch": "Trenutno imate najnovejšo različico",
+                    "german_switch": "Bereits auf dem neuesten Stand",
                 }
             )
 
@@ -1161,14 +1219,15 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
 
             return False
 
-        if self.tray_icon:
-            try:
-                self.tray_icon.stop()
-            except Exception:
-                log_exception("PYAS._MainMixin.close:355")
-                pass
+        with self.lock_config:
+            if self.tray_icon:
+                try:
+                    self.tray_icon.stop()
+                except Exception:
+                    log_exception("PYAS._MainMixin.close:355")
+                    pass
 
-            self.tray_icon = None
+                self.tray_icon = None
 
         self.cancel_pending_threats()
         window = self._window
@@ -1203,7 +1262,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
             if hasattr(self, "virus_lock"):
                 for file_path, (fd, lock_size) in list(self.virus_lock.items()):
                     try:
-                        msvcrt.locking(fd, msvcrt.LK_UNLCK, lock_size)
+                        self._unlock_file_range(fd, lock_size)
                     except Exception:
                         log_exception("PYAS._MainMixin.close:388")
                         pass
@@ -1330,6 +1389,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                 "arabic_switch": "حماية العمليات",
                 "russian_switch": "Защита процессов",
                 "slovenian_switch": "Zaščita procesov",
+                "german_switch": "Prozessschutz",
             },
             "Process DLL Block": {
                 "traditional_switch": "記憶體防護",
@@ -1343,6 +1403,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                 "arabic_switch": "حماية الذاكرة",
                 "russian_switch": "Защита памяти",
                 "slovenian_switch": "Zaščita pomnilnika",
+                "german_switch": "Speicherschutz",
             },
             "File Block": {
                 "traditional_switch": "檔案防護",
@@ -1356,6 +1417,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                 "arabic_switch": "حماية الملفات",
                 "russian_switch": "Защита файлов",
                 "slovenian_switch": "Zaščita datotek",
+                "german_switch": "Dateischutz",
             },
             "Network Block": {
                 "traditional_switch": "網路防護",
@@ -1369,6 +1431,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                 "arabic_switch": "حماية الشبكة",
                 "russian_switch": "Сетевая защита",
                 "slovenian_switch": "Omrežna zaščita",
+                "german_switch": "Netzwerkschutz",
             },
             "Driver Block": {
                 "traditional_switch": "驅動防護",
@@ -1382,6 +1445,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
                 "arabic_switch": "حماية برامج التشغيل",
                 "russian_switch": "Защита драйверов",
                 "slovenian_switch": "Zaščita gonilnikov",
+                "german_switch": "Treiberschutz",
             },
             "Deferred Scan Block": {
                 "traditional_switch": "檔案防護",
@@ -1444,6 +1508,7 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
             "arabic_switch": f"تم الحظر تلقائيًا: {path}",
             "russian_switch": f"Заблокировано автоматически: {path}",
             "slovenian_switch": f"Samodejno blokirano: {path}",
+            "german_switch": f"Automatisch blockiert: {path}",
         }
 
         title = self.get_block_action_title(action)
@@ -1749,12 +1814,14 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
 
     def open_website(self):
         try:
-            return webbrowser.open(self.pyas_config.get("api_host"))
+            return self.open_url(self.pyas_config.get("api_host"))
         except Exception:
             log_exception("PYAS._MainMixin.open_website:617")
             return False
 
     def open_url(self, url):
+        if not is_web_url(url):
+            return False
         try:
             return webbrowser.open(url)
         except Exception:
@@ -1833,9 +1900,16 @@ class _NCCALCSIZE_PARAMS(ctypes.Structure):
 
 
 class WindowHook:
+    WM_QUERYENDSESSION = 0x0011
+    WM_ENDSESSION = 0x0016
+    WM_NCDESTROY = 0x0082
+
     def __init__(self, title, api_ref=None):
         self.title, self.api_ref = title, api_ref
         self.old_wndproc = None
+        self.hwnd = None
+        self.native_window = None
+        self._wndprocs = {}
         self.WM_DPICHANGED = 0x02E0
         self.WM_NCHITTEST = 0x0084
         self.WM_CLOSE = 0x0010
@@ -1857,7 +1931,11 @@ class WindowHook:
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p
         )
 
-        self.user32 = ctypes.windll.user32
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.user32.GetWindowThreadProcessId.argtypes = [
+            ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.DWORD)
+        ]
+        self.user32.GetWindowThreadProcessId.restype = ctypes.wintypes.DWORD
         self.user32.FindWindowW.argtypes, self.user32.FindWindowW.restype = [
             ctypes.c_wchar_p,
             ctypes.c_wchar_p,
@@ -1898,15 +1976,46 @@ class WindowHook:
         ], ctypes.c_void_p
         self.new_wndproc_cb = self.WNDPROC(self.wndproc)
 
+    def bind_window(self, window):
+        native = window.native
+        if native is None:
+            raise RuntimeError("Native PYAS window is not available")
+
+        if self.native_window is not native:
+            self.native_window = native
+            native.HandleCreated += self._on_handle_created
+
+        self.hook()
+
+    def _on_handle_created(self, sender, event):
+        self.hook()
+
     def hook(self):
-        if self.old_wndproc:
+        native = getattr(self, "native_window", None)
+        if native is not None:
+            hwnd = native.Handle.ToInt64()
+            pid = ctypes.wintypes.DWORD()
+            if not self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if pid.value != os.getpid():
+                raise RuntimeError("Refusing to hook a window from another process")
+        else:
+            hwnd = self.user32.FindWindowW(None, self.title)
+
+        if self.old_wndproc and getattr(self, "hwnd", hwnd) == hwnd:
             return
 
-        hwnd = find_main_window(self.title, own_pid=os.getpid())
-
         if hwnd:
-            self.old_wndproc = self.GetWindowLong(hwnd, self.GWLP_WNDPROC)
-            self.SetWindowLong(hwnd, self.GWLP_WNDPROC, self.new_wndproc_cb)
+            ctypes.set_last_error(0)
+            previous = self.SetWindowLong(hwnd, self.GWLP_WNDPROC, self.new_wndproc_cb)
+            if not previous:
+                raise ctypes.WinError(ctypes.get_last_error())
+
+            if not hasattr(self, "_wndprocs"):
+                self._wndprocs = {}
+            self._wndprocs[hwnd] = previous
+            self.old_wndproc = previous
+            self.hwnd = hwnd
 
             # 补上最小化/最大化/可缩放位:无边框窗口默认这三样都没有,
             # 于是①点任务栏标签发来的 SC_MINIMIZE 被忽略、②DWM 不给最小化动画、
@@ -1961,6 +2070,7 @@ class WindowHook:
                 log_exception('PYAS.WindowHook.hook:dwm')
 
             self.maintenance_channel_ready = False
+            self.scan_channel_ready = False
 
             try:
                 self.user32.ChangeWindowMessageFilterEx.argtypes = [
@@ -1987,7 +2097,12 @@ class WindowHook:
                     raise OSError("Maintenance message remains allowed by a wider filter")
 
                 self.maintenance_channel_ready = True
-                self.user32.ChangeWindowMessageFilterEx(hwnd, self.WM_COPYDATA, 1, None)
+                self.user32.ChangeWindowMessageFilterEx(hwnd, PYAS_SHOW_MESSAGE, MSGFLT_ALLOW, None)
+                self.user32.ChangeWindowMessageFilter(self.WM_COPYDATA, MSGFLT_REMOVE)
+                filter_info[1] = 0
+                self.scan_channel_ready = bool(self.user32.ChangeWindowMessageFilterEx(
+                    hwnd, self.WM_COPYDATA, MSGFLT_DISALLOW, ctypes.byref(filter_info)
+                )) and filter_info[1] != 3
             except Exception:
                 log_exception("PYAS.WindowHook.hook:732")
                 pass
@@ -2011,8 +2126,9 @@ class WindowHook:
             log_exception("PYAS.WindowHook.resync_after_restore")
 
     def call_default(self, hwnd, msg, wparam, lparam):
-        if self.old_wndproc:
-            return self.user32.CallWindowProcW(self.old_wndproc, hwnd, msg, wparam, lparam)
+        previous = getattr(self, "_wndprocs", {}).get(hwnd, self.old_wndproc)
+        if previous:
+            return self.user32.CallWindowProcW(previous, hwnd, msg, wparam, lparam)
 
         return self.user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
@@ -2024,6 +2140,19 @@ class WindowHook:
                 self.api_ref._last_active_at = time.monotonic()
         if msg in (0x0231, 0x0232) and self.api_ref:  # WM_ENTER/EXITSIZEMOVE
             self.api_ref._window_interacting = msg == 0x0231
+        if msg == self.WM_QUERYENDSESSION:
+            return 1
+
+        if msg == self.WM_ENDSESSION:
+            return 0
+
+        if msg == self.WM_NCDESTROY:
+            result = self.call_default(hwnd, msg, wparam, lparam)
+            getattr(self, "_wndprocs", {}).pop(hwnd, None)
+            if getattr(self, "hwnd", None) == hwnd:
+                self.hwnd = None
+                self.old_wndproc = None
+            return result
         if msg == PYAS_MAINTENANCE_MESSAGE:
             # maintenance_channel_ready 只作为诊断信息,不作为硬门:
             # 即使消息过滤器配置失败,退出/卸载链路也必须保持可用。
@@ -2034,6 +2163,11 @@ class WindowHook:
             threading.Thread(
                 target=self.api_ref.close, kwargs={"uninstall_driver": uninstall}, daemon=True
             ).start()
+            return 1
+
+        if msg == PYAS_SHOW_MESSAGE:
+            if self.api_ref:
+                threading.Thread(target=self.api_ref.restore_from_tray, daemon=True).start()
             return 1
 
         if msg == self.WM_COPYDATA:
@@ -2047,7 +2181,8 @@ class WindowHook:
                     return 0
 
                 if cds.dwData == PYAS_MESSAGE_SCAN and (
-                    not cds.lpData or not 0 < cds.cbData <= 131072
+                    not getattr(self, "scan_channel_ready", False)
+                    or not cds.lpData or not 0 < cds.cbData <= 131072
                 ):
                     return 0
 
@@ -2251,15 +2386,6 @@ def start_ui():
 
     try:
         wait_for_recovery_parent()
-        arguments = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
-        # Chromium 会把「被遮挡/最小化」的窗口当成不可见并停掉渲染,还原后要过一两秒
-        # 才重新合成 —— 实测录屏里是 1.6s 的空白(只剩背景和分隔线)。
-        # 关掉遮挡计算与后台节流,窗口一还原就能立刻出画面。
-        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
-            arguments + " --proxy-bypass-list=localhost;127.0.0.1"
-            " --disable-features=CalculateNativeWinOcclusion"
-            " --disable-backgrounding-occluded-windows"
-        ).strip()
         frontend_errors = get_frontend_asset_errors()
 
         if frontend_errors:
@@ -2288,7 +2414,7 @@ def start_ui():
         js_api.file_webview_log = STARTUP_LOG_PATH or js_api.file_webview_log
 
         stage = "profile"
-        preferred_profile = os.environ.get("PYAS_WEBVIEW_PROFILE", js_api.path_webview)
+        preferred_profile = select_webview_profile(js_api.path_webview)
         js_api.path_webview = prepare_webview_profile(preferred_profile)
 
         stage = "runtime"
@@ -2319,14 +2445,23 @@ def start_ui():
 
         if platform.system() == "Windows":
             window_hook = WindowHook(PYAS_WINDOW_TITLE, js_api)
-            window.events.shown += window_hook.hook
+
+            def install_window_hook():
+                try:
+                    window_hook.bind_window(window)
+                    enable_native_drag(window)
+                except Exception:
+                    logger.exception("Could not protect the native PYAS window")
+                    fail_startup("Could not protect the native PYAS window")
+
+            window.events.before_show += install_window_hook
 
         js_api.set_window(window)
         logger.info("Native window configured; hidden=%s", hide_on_start)
 
         stage = "tray"
         js_api.show_tray()
-        logger.info("Tray initialized")
+        logger.info("Tray startup requested; registration is confirmed separately")
         webview_loaded_event = threading.Event()
         dnd_state = {"bound": False}
 

@@ -1,6 +1,6 @@
-﻿#define AppId "{{a7d7bac3-93b8-4630-8308-c7a56bf7fdf4}"
+#define AppId "{{a7d7bac3-93b8-4630-8308-c7a56bf7fdf4}"
 #define AppName "PYAS"
-#define AppVersion "3.7.2.3"
+#define AppVersion "3.7.6.1"
 #define AppPublisher "PYAS Security"
 #define AppURL "https://github.com/upcyan/PYAS_cyanmod"
 #define AppExeName "PYAS.exe"
@@ -62,6 +62,7 @@ Name: "hindi"; MessagesFile: "compiler:Languages\Hindi.islu"
 Name: "arabic"; MessagesFile: "compiler:Languages\Arabic.isl"
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "slovenian"; MessagesFile: "compiler:Languages\Slovenian.isl"
+Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 
 [Tasks]
 ; 升级安装不给 Ready 页留任何可展示内容:Inno 对「有内容的 Ready 页」
@@ -78,6 +79,7 @@ Source: "SetupResources\stop_menu.ps1"; DestDir: "{app}\Menu"; Flags: ignorevers
 Source: "Payload\Engine\*"; DestDir: "{app}\Engine"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "Payload\Interface\*"; DestDir: "{app}\Interface"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "Payload\License\*"; DestDir: "{app}\License"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "Payload\_internal\*"; DestDir: "{app}\_internal"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "Payload\PYAS_Launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Payload\PYAS.exe"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: FinalizeDriverRemoval
 Source: "Payload\PYAS_Menu.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -108,6 +110,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{commonappdata}\PYAS"
+Type: files; Name: "{localappdata}\PYAS\Autostart.js"
+Type: files; Name: "{localappdata}\PYAS\AutostartCheck.json"
+Type: files; Name: "{localappdata}\PYAS\AutostartStatus.json"
 
 [Icons]
 ; 管理员变体(adminrun 勾选):安装后由 mark_shortcut_admin.ps1 给快捷方式
@@ -115,10 +120,10 @@ Type: filesandordirs; Name: "{commonappdata}\PYAS"
 ; 参数 --wait 让 launcher 常驻为父进程,规避 PyInstaller onefile 提权启动
 ; 的父进程退出校验竞态(见 [Run] 注释)。普通变体维持既有行为。
 ; [Icons] 的 Tasks 参数不支持 not 运算,互斥用 Check 函数表达。
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\PYAS_Launcher.exe"; Parameters: "--wait"; IconFilename: "{app}\{#AppExeName}"; Tasks: desktopicon; Check: AdminRunSelected
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\PYAS_Launcher.exe"; IconFilename: "{app}\{#AppExeName}"; Tasks: desktopicon; Check: NotAdminRunSelected
-Name: "{group}\{#AppName}"; Filename: "{app}\PYAS_Launcher.exe"; Parameters: "--wait"; IconFilename: "{app}\{#AppExeName}"; Tasks: adminrun
-Name: "{group}\{#AppName}"; Filename: "{app}\PYAS_Launcher.exe"; IconFilename: "{app}\{#AppExeName}"; Check: NotAdminRunSelected
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\PYAS_Launcher.exe"; Parameters: "--wait -lang {code:GetAppLanguage}"; IconFilename: "{app}\{#AppExeName}"; Tasks: desktopicon; Check: AdminRunSelected
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\PYAS_Launcher.exe"; Parameters: "-lang {code:GetAppLanguage}"; IconFilename: "{app}\{#AppExeName}"; Tasks: desktopicon; Check: NotAdminRunSelected
+Name: "{group}\{#AppName}"; Filename: "{app}\PYAS_Launcher.exe"; Parameters: "--wait -lang {code:GetAppLanguage}"; IconFilename: "{app}\{#AppExeName}"; Tasks: adminrun
+Name: "{group}\{#AppName}"; Filename: "{app}\PYAS_Launcher.exe"; Parameters: "-lang {code:GetAppLanguage}"; IconFilename: "{app}\{#AppExeName}"; Check: NotAdminRunSelected
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 
 [Run]
@@ -128,11 +133,11 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 ; 用原始(未提权)用户令牌启动应用:PyInstaller 6.22+ 的 onefile 防篡改校验
 ; 只对提权进程生效,提权 postinstall 启动存在祖先进程退出时序竞态,会弹
 ; "Security validation failure: invalid originating onefile parent process"
-Filename: "{app}\PYAS_Launcher.exe"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: CanLaunchApp
+Filename: "{app}\PYAS_Launcher.exe"; Parameters: "-lang {code:GetAppLanguage}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: CanLaunchApp
 ; 应用内静默升级(/VERYSILENT /PYASAUTO=1)专用:静默模式没有完成页,
 ; 带 postinstall 的条目不会执行,skipifsilent 又会再挡一次 —— 所以单列一条,
 ; 只认显式传入的 PYASAUTO 参数,不影响企业管理化部署时的静默安装。
-Filename: "{app}\PYAS_Launcher.exe"; Flags: nowait runasoriginaluser; Check: WantsSilentAutoLaunch
+Filename: "{app}\PYAS_Launcher.exe"; Parameters: "-lang {code:GetAppLanguage}"; Flags: nowait runasoriginaluser; Check: WantsSilentAutoLaunch
 
 [CustomMessages]
 english.InstallingVCRuntime=Installing Microsoft Visual C++ Runtime...
@@ -318,6 +323,19 @@ slovenian.DependencyInstallFailed=Namestitev zahtevanih Microsoftovih izvajalnih
 slovenian.WebView2InstallFailed=Microsoft Edge WebView2 Runtime ni bilo mogoče zaznati. Preverite povezavo ali ročno namestite Evergreen Runtime in poskusite znova.%n%nPodrobnosti: %1
 
 [Code]
+function GetAppLanguage(Param: String): String;
+var
+  Language: String;
+begin
+  Language := ActiveLanguage;
+  if Language = 'chinesesimplified' then
+    Result := 'simplified_switch'
+  else if Language = 'chinesetraditional' then
+    Result := 'traditional_switch'
+  else
+    Result := Language + '_switch';
+end;
+
 function AdminRunSelected(): Boolean;
 begin
   Result := WizardIsTaskSelected('adminrun');

@@ -79,6 +79,8 @@
                 "*\\games\\EndField Game\\EndField.exe",
                 "*\\cm\\FeverGames\\*\\FeverGamesInstaller.exe",
                 "*\\Davinci\\Resolve.exe",
+                "*\\Huorong\\Sysdiag\\bin\\HRUpdate.exe",
+                "*\\AweSun\\awesun_guard\\64\\awesun_guard.exe",
             ],
             "Target": [
                 "*\\PYAS.exe",
@@ -200,6 +202,46 @@
                 "ImageLoad",
             ],
             "Priority": 160,
+        },
+        {
+            "Name": "Attack_Command_Block_Bcdedit",
+            "Code": 1007,
+            "Kill": false,
+            "Category": "Process",
+            "Target": [
+                "*\\bcdedit.exe",
+            ],
+            "CommandLine": [
+                "* /set {*} device none",
+                "* /set {*} path no",
+                "* /deletevalue {bootmgr} path",
+                "* /deletevalue {default} osdevice",
+                "* /deletevalue {default} device",
+                "* /delete {*} /f",
+                "* /createstore nul >nul 2>&1",
+            ],
+            "Operations": [
+                "Execute",
+            ],
+            "Priority": 175,
+            "FileOpenNameAvailable": true,
+        },
+        {
+            "Name": "Attack_Command_Block_Bootsect",
+            "Code": 1008,
+            "Kill": false,
+            "Category": "Process",
+            "Target": [
+                "*\\bootsect.exe",
+            ],
+            "CommandLine": [
+                "* /nt* ALL /mbr /force",
+            ],
+            "Operations": [
+                "Execute",
+            ],
+            "Priority": 170,
+            "FileOpenNameAvailable": true,
         },
         {
             "Name": "Self_Antivirus_Protect_File",
@@ -388,6 +430,9 @@
                 "*\\Weixin\\Weixin.exe",
                 "*\\Audacity\\Audacity.exe",
                 "*\\Blender\\blender.exe",
+                "*\\Everything\\es.exe",
+                "*\\Anaconda\\python.exe",
+                "*\\DeepSeek Harness\\DeepSeek Harness.exe",
             ],
             "Target": [
                 "\\Device\\HarddiskVolume*\\Users\\*",
@@ -407,6 +452,11 @@
                 "\\Device\\HarddiskVolume*\\Users\\*\\.cache\\*",
                 "\\Device\\HarddiskVolume*\\Users\\*\\.aws\\*",
                 "\\Device\\HarddiskVolume*\\Users\\*\\.codex\\*",
+                "\\Device\\HarddiskVolume*\\Users\\*\\.dsh\\*",
+                "\\Device\\HarddiskVolume*\\Users\\*\\.copilot\\*",
+                "\\Device\\HarddiskVolume*\\Users\\*\\.snow\\*",
+                "\\Device\\HarddiskVolume*\\Users\\*\\.vscode\\*",
+                "\\Device\\HarddiskVolume*\\Users\\*\\.claude\\*",
                 "\\Device\\HarddiskVolume*\\Users\\*\\.designer\\*",
                 "\\Device\\HarddiskVolume*\\Users\\*\\.idlerc\\*",
                 "\\Device\\HarddiskVolume*\\Users\\*\\.keras\\*",
@@ -515,6 +565,7 @@
                 "*\\HideFastUserSwitching",
                 "*\\ShutdownWithoutLogon",
                 "*\\DisableCAD",
+                "*\\BootExecute",
             ],
             "Operations": [
                 "Write",
@@ -532,6 +583,7 @@
                 "\\Device\\HarddiskVolume*\\Windows\\*",
                 "\\Device\\HarddiskVolume*\\Program Files\\*",
                 "\\Device\\HarddiskVolume*\\Program Files (x86)\\*",
+                "*\\Huorong\\Sysdiag\\bin\\SysDiag.exe",
                 "*\\PYAS.exe",
             ],
             "Target": [
@@ -588,7 +640,6 @@
                 "*\\ConsentPromptBehaviorAdmin",
                 "*\\ConsentPromptBehaviorUser",
                 "*\\EnableSecureUIAPaths",
-                "*\\BootExecute",
                 "*\\SubSystems",
                 "*\\FirmwareBootDevice",
                 "*\\BootDriverFlags",
