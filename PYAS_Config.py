@@ -150,16 +150,23 @@ class ConfigMixin:
                 return False
 
     def update_config(self, key, value):
-        if key in ("theme", "language"):
-            if not isinstance(value, str):
-                return None
-        elif key in (
-            "first_launch", "process_switch", "suspend_switch", "load_switch",
-            "document_switch", "system_switch", "network_switch", "driver_switch",
-            "sensitive_switch", "extension_switch", "cloud_switch", "suffix_switch",
-            "autostart_switch", "context_switch",
-        ):
+        # 只接受 schema 里的键与匹配的类型。上游 3.7.6 用一张硬编码白名单加固写入口,
+        # 但本分支多出来的键(ai_*/行为防御/进程溯源/交互式/智能体,以及用户偏好)
+        # 不在那张表里;合并后这些开关会被静默拒绝,界面上就是「点了没反应」。
+        from PYAS_Policy import BOOL_KEYS, NUMBER_KEYS, STRING_KEYS
+
+        bool_keys = BOOL_KEYS | {'first_launch', 'dnd_switch', 'driver_alert_exempt',
+                                 'driver_home_hidden'}
+        string_keys = STRING_KEYS | {'language', 'theme', 'notify_channel'}
+
+        if key in bool_keys:
             if not isinstance(value, bool):
+                return None
+        elif key in NUMBER_KEYS:
+            if isinstance(value, bool) or not isinstance(value, int):
+                return None
+        elif key in string_keys:
+            if not isinstance(value, str):
                 return None
         else:
             return None

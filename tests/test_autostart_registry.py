@@ -187,6 +187,14 @@ class ElevatedPathTests(unittest.TestCase):
     def _owner(self):
         owner = _Owner(elevated=True)
         owner.powershell_script = None
+        # 提权路径会把计划任务备份写进 ProgramData;单元测试不碰真实受保护目录,
+        # 否则非提权跑测试会因 ACL 检查直接 PermissionError。
+        import tempfile
+        import PYAS_Autostart as autostart
+        patcher = patch.object(autostart, "machine_state_path",
+                               return_value=tempfile.mkdtemp(prefix="pyas-task-"))
+        self.addCleanup(patcher.stop)
+        patcher.start()
 
         def fake_run_powershell(command, **kwargs):
             owner.powershell_script = command
@@ -206,9 +214,10 @@ class ElevatedPathTests(unittest.TestCase):
         self.assertEqual(owner.autostart_mode, "task")
         self.assertIsNotNone(owner.powershell_script)
         self.assertIn("Schedule.Service", owner.powershell_script)
-        # 提权路径成功后要清掉旧的 HKCU Run 条目,避免双入口
-        self.assertEqual(owner.registry_calls, [False],
-            "task 配置成功后应移除注册表旧入口")
+        # 3.7.6 起登录条目拆成两段:先清掉旧的 HKCU Run 入口,任务注册成功后再写
+        # 一个静默登录启动器(检查任务状态、必要时自行拉起),所以是 [False, True]。
+        self.assertEqual(owner.registry_calls, [False, True],
+            "先清旧注册表入口,再写入静默登录启动器")
 
 
 if __name__ == "__main__":
