@@ -109,11 +109,25 @@ def report_log_path():
 
 
 def _writable_report_path(fallback):
-    path = (
-        machine_state_path("Report.json", fallback=True)
-        if fallback else machine_state_path("Report.json")
+    # fallback 必须是**用户可写**目录:machine_state_path(..., fallback=True) 在
+    # 本分支仍会走受保护目录的 ACL 检查,未提权时直接拒绝,结果两条路都失败、
+    # 日志整段丢失。回落用 user_data_dir(),与 3.7.2 及更早版本一致。
+    if fallback:
+        from PYAS_DataPaths import user_data_dir
+
+        path = os.path.join(user_data_dir(), "Report.json")
+    else:
+        path = machine_state_path("Report.json")
+    # 不能用 tempfile.mkstemp:目标目录不可写时 CPython 会把 PermissionError 当成
+    # 「换个名字再试」,最多重试 TMP_MAX(约 23 万)次,未提权启动就卡在日志探测上
+    # (实测 CPU 空转数分钟、界面永不出现)。这里只做一次独占创建,权限不足立刻
+    # 抛 OSError,交给上层回落到用户目录。
+    probe = os.path.join(
+        os.path.dirname(path), f".pyas-log-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     )
-    descriptor, probe = tempfile.mkstemp(prefix=".pyas-log-", dir=os.path.dirname(path))
+    descriptor = os.open(
+        probe, os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_BINARY", 0), 0o600
+    )
     os.close(descriptor)
     os.unlink(probe)
     return path

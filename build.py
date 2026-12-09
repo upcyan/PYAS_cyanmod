@@ -944,6 +944,8 @@ BUILD_CONTRACT_PATTERNS = (
     'test_write_owner_query.py',
     # 扫描句柄的共享模式决定下载器能否改名收尾(Edge「另一程序正在使用此文件」)
     'test_scan_share_mode.py',
+    # 未提权启动曾卡在日志目录可写性试探(3.7.6 回归)
+    'test_log_path_fallback.py',
 )
 
 
