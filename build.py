@@ -930,6 +930,7 @@ BUILD_CONTRACT_PATTERNS = (
     'test_policy_store.py', 'test_policy_access.py', 'test_policy_list_rollback.py', 'test_policy_native_contracts.py', 'test_policy_broker_integration.py', 'test_policy_install_trust.py', 'test_policy_bootstrap_log.py', 'test_restart_application.py', 'test_eicar_support.py', 'test_own_components.py', 'test_bootstrap_launch.py', 'test_launcher_build.py', 'test_i18n_keys.py', 'test_driver_home_hidden.py', 'test_features_prescreen.py', 'test_installer_quit_flow.py', 'test_threat_topmost.py', 'test_window_minimize.py',
     'test_update_install_guard.py', 'test_signature_trust.py', 'test_ai_cache_scope.py',
     'test_autostart_registry.py',
+    'test_autostart_launcher_fallback.py',
     'test_attribution_cache.py',
     'test_etw_consumer.py',
     'test_log_action_i18n.py',

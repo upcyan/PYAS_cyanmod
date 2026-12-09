@@ -250,39 +250,64 @@ class AutostartMixin:
                 if sid:
                     kernel.LocalFree(sid)
 
+    def _install_logon_launcher(self, sid):
+        """把静默登录脚本写进受保护目录,返回注册表应写的命令行。
+
+        目录不可写(未提权)时立刻抛 OSError:临时文件创建在只读目录上会按
+        TMP_MAX 反复重试,启动阶段就会 CPU 空转、界面永不出现。
+        """
+        host = find_windows_tool("wscript.exe", logon=True)
+        if not host:
+            raise OSError("The silent logon launcher host is unavailable")
+        script_path, _, status_path = self._autostart_launcher_paths(sid)
+        command = f'"{host}" //B //Nologo //E:JScript "{script_path}"'
+        if len(command) > 260:
+            raise OSError("The silent logon launcher command exceeds 260 characters")
+        directory = os.path.dirname(script_path)
+        probe = os.path.join(
+            directory, f".pyas-launcher-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        )
+        descriptor = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        os.close(descriptor)
+        os.unlink(probe)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-16", newline="\n", dir=directory,
+                suffix=".js", delete=False,
+            ) as output:
+                temporary = output.name
+                output.write(self._autostart_launcher_script(sid, os.path.dirname(status_path)))
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, script_path)
+            temporary = None
+        finally:
+            if temporary is not None:
+                os.unlink(temporary)
+        token = uuid.uuid4().hex
+        exit_code = self._run_autostart_launcher_check(host, script_path, token)
+        if exit_code != 42:
+            raise OSError(f"Silent logon launcher check failed (exit code {exit_code})")
+        return command
+
     def _set_registry_autostart(self, enable):
         run_key = r"Software\Microsoft\Windows\CurrentVersion\Run"
         value_name = "PYAS_Security"
 
         if enable:
             sid = self._get_autostart_user_sid()
-            host = find_windows_tool("wscript.exe", logon=True)
-            if not host:
-                raise OSError("The silent logon launcher host is unavailable")
-            script_path, _, status_path = self._autostart_launcher_paths(sid)
-            command = f'"{host}" //B //Nologo //E:JScript "{script_path}"'
-            if len(command) > 260:
-                raise OSError("The silent logon launcher command exceeds 260 characters")
-            directory = os.path.dirname(script_path)
-            temporary = None
             try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", encoding="utf-16", newline="\n", dir=directory,
-                    suffix=".js", delete=False,
-                ) as output:
-                    temporary = output.name
-                    output.write(self._autostart_launcher_script(sid, os.path.dirname(status_path)))
-                    output.flush()
-                    os.fsync(output.fileno())
-                os.replace(temporary, script_path)
-                temporary = None
-            finally:
-                if temporary is not None:
-                    os.unlink(temporary)
-            token = uuid.uuid4().hex
-            exit_code = self._run_autostart_launcher_check(host, script_path, token)
-            if exit_code != 42:
-                raise OSError(f"Silent logon launcher check failed (exit code {exit_code})")
+                command = self._install_logon_launcher(sid)
+            except OSError as error:
+                # 未提权时受保护目录不可写(登录脚本位置在 ProgramData)。不能沿用
+                # 3.7.6 的写法让临时文件创建一路重试,也不能把登录脚本降级写到
+                # 用户可写目录 —— 退回普通的静默启动命令,开机自启照样生效。
+                self.write_log(
+                    "WARN", "manage_autostart",
+                    detail=f"silent logon launcher unavailable: {error}", success=False,
+                )
+                command = f'"{self.file_pyas}" -hide'
             return self._reg_write(
                 winreg.HKEY_CURRENT_USER, run_key, value_name, winreg.REG_SZ, command
             )
