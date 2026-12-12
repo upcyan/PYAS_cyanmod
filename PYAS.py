@@ -65,6 +65,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import SimpleHTTPRequestHandler
 from PIL import Image
 from socketserver import ThreadingTCPServer
+from urllib.parse import unquote, urlsplit
 from webview.dom import DOMEventHandler
 from PYAS_Engine import sign_scanner, rule_scanner, pe_scanner, cloud_scanner
 from PYAS_Dialog import MINMAXINFO, window_background_for
@@ -95,6 +96,81 @@ from PYAS_Tools import (
 
 
 PYAS_WINDOW_TITLE = "PYAS Security Cyanmod"
+WEBVIEW_API_METHODS = (
+    "add_popup_rule",
+    "capture_popup_window",
+    "check_notification_permission",
+    "check_update",
+    "clean_system_junk",
+    "clear_alert_decisions",
+    "clear_logs",
+    "clear_release_records",
+    "delete_release_record",
+    "delete_shadow_snapshot",
+    "delete_suppression_rule",
+    "download_update",
+    "elevation_prompt_response",
+    "execute_system_repair",
+    "export_logs",
+    "extract_list_items",
+    "fetch_release_changelog",
+    "generate_ai_rule_drafts",
+    "get_agent_activity",
+    "get_ai_rule_drafts",
+    "get_ai_token_usage",
+    "get_config",
+    "get_context_menu_status",
+    "get_logs",
+    "get_pending_threat_count",
+    "get_pending_threat_queue",
+    "get_process_list",
+    "get_startup_list",
+    "get_suppression_rules",
+    "get_traffic_list",
+    "get_update_download_state",
+    "hide_window",
+    "init_ui_ready",
+    "kill_process",
+    "list_release_records",
+    "list_shadow_files",
+    "list_shadow_snapshots",
+    "manage_named_list",
+    "manage_shredder",
+    "manage_startup",
+    "minimize",
+    "open_file_location",
+    "open_notification_settings",
+    "open_url",
+    "open_website",
+    "remove_list_items",
+    "remove_popup_rules",
+    "remove_virus_result",
+    "report_false_positive",
+    "report_ui_error",
+    "reset_ai_token_usage",
+    "reset_config",
+    "resolve_ai_rule_draft",
+    "restore_shadow_file",
+    "rollback_ransomware_pid",
+    "run_update_installer",
+    "save_ai_config",
+    "scan_local_ai_models",
+    "scan_system_junk",
+    "scan_system_repair",
+    "select_files",
+    "select_folder",
+    "show_alert",
+    "show_confirm",
+    "solve_scan",
+    "start_scan",
+    "stop_scan",
+    "system_animation_enabled",
+    "test_ai_connection",
+    "toggle_maximize",
+    "trigger_scan",
+    "update_config",
+)
+
 WM_COPYDATA = 0x004A
 SMTO_ABORTIFHUNG = 0x0002
 SMTO_ERRORONEXIT = 0x0020
@@ -1315,12 +1391,18 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
 
         with self.lock_config:
             if self.engine_initialized:
-                return
+                return self.engine_ready
 
             self.engine_initialized = True
 
-        self.start_daemon_thread(self.init_engine_thread)
-        self.start_daemon_thread(self.notification_permission_watch)
+        try:
+            self.start_daemon_thread(self.init_engine_thread)
+            self.start_daemon_thread(self.notification_permission_watch)
+        except Exception:
+            with self.lock_config:
+                self.engine_initialized = False
+            raise
+        return None
 
     def notification_permission_watch(self):
         time.sleep(4)
@@ -1812,9 +1894,49 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
 
         return False
 
+    def _is_release_page_url(self, url):
+        """cloud_origin 之外的放行面:两个发布仓库的 releases 页(含 tag 链接)。
+
+        上游只放行 87owo/PYAS;本分支的「检查更新/打开发布页」指向
+        upcyan/PYAS_cyanmod,按同一套防绕过规则一并放行:仅 https/github.com、
+        不带 query/fragment、tag 段非空且不含分隔符(解码前后都查)。"""
+        parsed = urlsplit(str(url or ''))
+        if parsed.scheme != 'https' or parsed.netloc != 'github.com':
+            return False
+        if parsed.query or parsed.fragment:
+            return False
+
+        for repository in ('upcyan/PYAS_cyanmod', '87owo/PYAS'):
+            release_path = '/' + repository + '/releases'
+            path = parsed.path
+
+            if path == release_path:
+                return True
+
+            if not path.startswith(release_path + '/tag/'):
+                continue
+
+            tag = path[len(release_path) + 5:]
+
+            if not tag or '/' in tag or '\\' in tag:
+                return False
+
+            try:
+                decoded = unquote(tag)
+            except Exception:
+                return False
+
+            if decoded in ('.', '..') or '/' in decoded or '\\' in decoded:
+                return False
+
+            return True
+
+        return False
+
     def open_website(self):
         try:
-            return self.open_url(self.pyas_config.get("api_host"))
+            origin = cloud_origin(self.pyas_config.get("api_host"))
+            return bool(origin and self.open_url(origin))
         except Exception:
             log_exception("PYAS._MainMixin.open_website:617")
             return False
@@ -1822,8 +1944,11 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
     def open_url(self, url):
         if not is_web_url(url):
             return False
+        origin = cloud_origin(url)
+        if origin is None and not self._is_release_page_url(url):
+            return False
         try:
-            return webbrowser.open(url)
+            return webbrowser.open(origin or url)
         except Exception:
             log_exception("PYAS._MainMixin.open_url:623")
             return False
@@ -1927,8 +2052,9 @@ class WindowHook:
 
         self.RECT = RECT
         self.NCCALCSIZE_PARAMS = _NCCALCSIZE_PARAMS
+        lresult = ctypes.c_ssize_t
         self.WNDPROC = ctypes.WINFUNCTYPE(
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p
+            lresult, ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t
         )
 
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -1944,15 +2070,15 @@ class WindowHook:
             ctypes.c_void_p,
             ctypes.c_void_p,
             ctypes.c_uint,
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-        ], ctypes.c_void_p
+            ctypes.c_size_t,
+            ctypes.c_ssize_t,
+        ], lresult
         self.user32.DefWindowProcW.argtypes, self.user32.DefWindowProcW.restype = [
             ctypes.c_void_p,
             ctypes.c_uint,
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-        ], ctypes.c_void_p
+            ctypes.c_size_t,
+            ctypes.c_ssize_t,
+        ], lresult
 
         if ctypes.sizeof(ctypes.c_void_p) == 8:
             self.SetWindowLong, self.GetWindowLong = (
@@ -2438,10 +2564,11 @@ def start_ui():
             y=pos_y,
             frameless=True,
             easy_drag=False,
-            js_api=js_api,
             background_color=window_background,
             hidden=hide_on_start,
         )
+        # 白名单暴露:取代 js_api= 的一次性全量交接(上游安全加固)
+        window.expose(*(getattr(js_api, name) for name in WEBVIEW_API_METHODS))
 
         if platform.system() == "Windows":
             window_hook = WindowHook(PYAS_WINDOW_TITLE, js_api)

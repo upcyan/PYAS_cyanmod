@@ -51,6 +51,7 @@ class RuntimeMixin:
 
     def init_variables(self):
         self.lock_workers = threading.RLock()
+        self.lock_system_repair = threading.Lock()
         self.feature_workers = {}
         self.feature_restarts = set()
 
@@ -96,6 +97,7 @@ class RuntimeMixin:
 
         self.ui_ready_event = threading.Event()
         self.engine_initialized = False
+        self.engine_ready = None
 
         self.scan_running = False
         self.scan_preparing = False
@@ -118,8 +120,8 @@ class RuntimeMixin:
 
         self.autostart_mode = "unknown"
 
-        self.last_io_counters = {}
-        self.last_io_time = time.time()
+        self.last_tcp_counters = {}
+        self.last_tcp_time = None
         self.suspended_procs = set()
 
         self.lock_driver = threading.RLock()
@@ -131,7 +133,7 @@ class RuntimeMixin:
         self.lock_update = threading.RLock()
         self.lock_proc = threading.RLock()
         self.lock_net = threading.RLock()
-        self.lock_io = threading.RLock()
+        self.lock_traffic = threading.Lock()
         self.lock_interactive = threading.RLock()
         self._init_shredder()
 

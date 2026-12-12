@@ -710,9 +710,13 @@ document.addEventListener('DOMContentLoaded', () => {
     };
     const formatSize = (bytes) => {
         if (bytes === 0) return '0 B';
-        const k = 1024, sizes = ['B', 'KB', 'MB', 'GB'], i = Math.floor(Math.log(bytes) / Math.log(k));
+        const k = 1024, sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
+        const i = Math.min(sizes.length - 1, Math.max(0, Math.floor(Math.log(bytes) / Math.log(k))));
         return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
     };
+
+    const formatTrafficRate = (bytes) =>
+        Number.isFinite(bytes) && bytes >= 0 ? `${formatSize(bytes)}/s` : '—';
 
     const rebuildCustomSelect = (selectId) => {
         const select = document.getElementById(selectId);
@@ -802,7 +806,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return false;
     };
 
-    const handleVirusActions = (action) => {
+    const handleVirusActions = async (action) => {
         if (!window.pywebview) return;
         const paths = Array.from(appState.virusMap.entries()).filter(([_, checked]) => checked).map(([p]) => p);
         if (!requireCheckedItems('scan_method_select', paths.length)) return;
@@ -822,15 +826,22 @@ document.addEventListener('DOMContentLoaded', () => {
             renderDataGrid('#scan_window', appState.virusResults, cols.virus, 'path', false);
         };
 
-        if (action === 'delete') {
-            window.pywebview.api.solve_scan(paths).then((deleted) => { removeItems(deleted); finalize(); });
-        } else if (action === 'ignore') {
-            window.pywebview.api.remove_virus_result(paths).then(() => { removeItems(paths); finalize(); });
-        } else if (action === 'quarantine' || action === 'whitelist') {
-            const listKey = action === 'quarantine' ? 'quarantine' : 'white_list';
-            window.pywebview.api.manage_named_list(listKey, paths, 'add').then(() => {
-                window.pywebview.api.remove_virus_result(paths).then(() => { removeItems(paths); finalize(); });
-            });
+        try {
+            if (action === 'delete') {
+                removeItems(await window.pywebview.api.solve_scan(paths));
+            } else if (action === 'ignore') {
+                await window.pywebview.api.remove_virus_result(paths);
+                removeItems(paths);
+            } else if (action === 'quarantine' || action === 'whitelist') {
+                const listKey = action === 'quarantine' ? 'quarantine' : 'white_list';
+                await window.pywebview.api.manage_named_list(listKey, paths, 'add');
+                await window.pywebview.api.remove_virus_result(paths);
+                removeItems(paths);
+            }
+        } catch (error) {
+            console.error('Scan result action failed:', error);
+        } finally {
+            finalize();
         }
     };
 
@@ -861,9 +872,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     name: item.name,
                     pid: item.pid,
                     created: item.created,
-                    downStr: formatSize(item.down) + '/s',
+                    downStr: formatTrafficRate(item.down),
                     down: item.down,
-                    upStr: formatSize(item.up) + '/s',
+                    upStr: formatTrafficRate(item.up),
                     up: item.up,
                     connCount: item.conn,
                     path: (item.path && item.path !== "None" && item.path !== "Unknown") ? item.path : "path_unknown"
@@ -882,10 +893,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (listUl && !listUl.children.length) {
             listUl.innerHTML = `<li class="manage-list-item" style="pointer-events: none; justify-content: center; height: 100%; border: none;"><div style="color: var(--text-secondary); padding: 40px; font-size: 15px;">${getMsg('msg_init')}</div></li>`;
         }
-        window.pywebview.api.get_startup_list().then(items => {
+        return window.pywebview.api.get_startup_list().then(items => {
             const mapped = items.map(item => ({ id: item.id, type: item.type, name: item.name, status: item.status === 'enabled' ? 'status_enabled' : 'status_disabled', path: item.path || 'path_unknown' }));
             renderDataGrid('#startup_window', mapped, cols.startup, 'id', false);
-        });
+        }).catch(error => console.error('Could not refresh startup items:', error));
     };
 
     const fetchJunk = () => {
@@ -908,7 +919,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (listUl && !listUl.children.length) {
             listUl.innerHTML = `<li class="manage-list-item" style="pointer-events: none; justify-content: center; height: 100%; border: none;"><div style="color: var(--text-secondary); padding: 40px; font-size: 15px;">${getMsg('msg_init')}</div></li>`;
         }
-        window.pywebview.api.scan_system_repair().then(list => renderDataGrid('#repair_window', list, cols.repair, 'id', true));
+        return window.pywebview.api.scan_system_repair().then(list => renderDataGrid('#repair_window', list, cols.repair, 'id', true));
     };
 
     const refreshConfigLists = () => {
@@ -1558,12 +1569,6 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!logGridBusy && logGridTimer === null) logGridTimer = setTimeout(refreshLogGrid, 300);
         }
 
-        // 引擎就绪按稳定 code 匹配:detail 已本地化,按英文字符串匹配在非英文
-        // 界面永不命中,first_launch 会一直卡 true(防护不自启,2026-10-31 案例)
-        if ((entry.action === 'System' && entry.code === 'engine_ready') || (entry.level === 'WARN' && entry.action === 'init_engine_thread')) {
-            closeStartupOverlay();
-            if (window.onEngineReady) window.onEngineReady();
-        }
     };
 
     window.triggerContextScan = (targets) => {
@@ -2589,21 +2594,18 @@ document.addEventListener('DOMContentLoaded', () => {
         updateCustomSelectUI('netmon_select', 'none');
     });
 
-    document.getElementById('startup_select')?.addEventListener('change', (e) => {
+    document.getElementById('startup_select')?.addEventListener('change', async (e) => {
         const val = e.target.value;
         const checked = getCheckedValues('#startup_window');
         if (val === 'none' || !window.pywebview || !requireCheckedItems('startup_select', checked.length)) return;
-        if (val === 'enable' || val === 'disable') {
-            const widget = document.querySelector('#startup_window .manage-widget');
-            if (widget && widget.gridState && widget.gridState.lastDisplayData) {
-                widget.gridState.lastDisplayData.forEach(item => {
-                    if (checked.includes(item.id)) item.status = val === 'enable' ? 'status_enabled' : 'status_disabled';
-                });
-                widget.renderData();
-            }
-        }
-        window.pywebview.api.manage_startup(checked, val).then(fetchStartup);
         updateCustomSelectUI('startup_select', 'none');
+        try {
+            await window.pywebview.api.manage_startup(checked, val);
+        } catch (error) {
+            console.error('Startup item action failed:', error);
+        } finally {
+            await fetchStartup();
+        }
     });
 
     document.getElementById('junk_select')?.addEventListener('change', (e) => {
@@ -2628,10 +2630,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (val === 'repair') {
             const checked = getCheckedValues('#repair_window');
             if (window.pywebview && requireCheckedItems('repair_select', checked.length)) {
-                window.pywebview.api.execute_system_repair(checked).then(() => {
-                    window.pywebview.api.show_alert(getMsg("title_prompt"), getMsg("msg_repaired"), "info");
-                    renderDataGrid('#repair_window', [], cols.repair, 'id', true);
-                });
+                window.pywebview.api.execute_system_repair(checked).then(applied => {
+                    if (applied) return fetchRepair();
+                }).catch(error => console.error('PYAS system repair:', error));
             }
         }
         updateCustomSelectUI('repair_select', 'none');
@@ -3364,7 +3365,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!window.pywebview) return;
         try {
             const cfg = await window.pywebview.api.get_config();
-            if (cfg && cfg.api_key && cfg.api_key.trim() !== "") {
+            if (cfg?.api_key_configured ?? (typeof cfg?.api_key === "string" && cfg.api_key.trim() !== "")) {
                 window.pywebview.api.show_alert(getMsg("title_prompt"), getMsg("msg_key_activated"), "info");
             }
         } catch (e) {}
@@ -3838,10 +3839,21 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
     
-    bindSettingAction('opt_reset', () => {
-        window.pywebview?.api.show_confirm(getMsg("title_prompt"), getMsg("opt_reset_desc")).then(res => {
-            if (res) window.pywebview.api.reset_config().then(() => window.pywebview.api.show_alert(getMsg("title_prompt"), getMsg("msg_reset_success"), "info"));
-        });
+    bindSettingAction('opt_reset', async () => {
+        const api = window.pywebview?.api;
+        if (!api) return;
+        let saved = false;
+        try {
+            if (!await api.show_confirm(getMsg("title_prompt"), getMsg("opt_reset_desc"))) return;
+            saved = await api.reset_config() === true;
+        } catch (error) {
+            console.error("PYAS reset:", error);
+        }
+        await api.show_alert(
+            getMsg(saved ? "title_prompt" : "title_error"),
+            getMsg(saved ? "msg_reset_success" : "msg_reset_failed"),
+            saved ? "info" : "error"
+        );
     });
     document.getElementById('clear_alert_rules')?.addEventListener('click', async () => {
         const api = window.pywebview?.api;
@@ -4181,11 +4193,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 document.querySelectorAll('.toggle-switch input').forEach((toggle, index) => {
                     if (appState.firstLaunch) {
-                        // 首启时防护开关一律置灰等引擎就绪;「驱动防护不纳入警报」是纯界面偏好(默认开),
-                        // 不依赖引擎,置灰成关会让界面与新装默认值对不上
-                        toggle.checked = toggle.dataset.configKey === 'driver_alert_exempt'
-                            ? !!cfg.driver_alert_exempt
-                            : false;
+                        // 首启时防护开关一律置灰等引擎就绪;有配置键的项(含「驱动防护
+                        // 不纳入警报」这类纯界面偏好)按配置值回填,置灰成关会让界面与新装默认值对不上
+                        const configKey = toggle.dataset?.configKey;
+                        toggle.checked = configKey ? !!cfg[configKey] : false;
                         toggle.disabled = true;
                     } else if (toggle.dataset.configKey) {
                         toggle.checked = !!cfg[toggle.dataset.configKey];
@@ -4205,7 +4216,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 // 回填完成后再按实际值刷新清空按钮(赋值不发事件,按钮默认隐藏)
                 syncClearButtons();
                 stage = 'init_ui_ready';
-                await window.pywebview.api.init_ui_ready();
+                const engineReady = await window.pywebview.api.init_ui_ready();
+                if (!timedOut && typeof engineReady === "boolean") {
+                    window.onEngineReady?.(engineReady);
+                }
                 backfillHomeLogs();
             })(), timeout]);
             pywebviewInitReady = true;
@@ -4224,11 +4238,24 @@ document.addEventListener('DOMContentLoaded', () => {
     initializePywebview();
 
 
-    window.onEngineReady = async () => {
-        if (!appState.firstLaunch) return;
+    let firstLaunchAttempted = false;
+    let engineFailureShown = false;
+
+    window.onEngineReady = async (ready) => {
+        const api = window.pywebview.api;
+        if (ready !== true) {
+            document.querySelectorAll('.toggle-switch input').forEach(toggle => toggle.disabled = false);
+            if (!engineFailureShown) {
+                engineFailureShown = true;
+                await api.show_alert(getMsg("title_error"), getMsg("msg_engine_init_failed"), "error");
+            }
+            return;
+        }
+        if (!appState.firstLaunch || firstLaunchAttempted) return;
+        firstLaunchAttempted = true;
         if (appState.configCache?.policy_status) {
             // A per-user first-run flag must never override administrator policy.
-            await window.pywebview.api.update_config('first_launch', false);
+            await api.update_config('first_launch', false);
             appState.firstLaunch = false;
             if (appState.configCache.policy_status.initialized) {
                 document.querySelectorAll('.toggle-switch input').forEach(toggle => { if (!toggle.dataset.pending) toggle.disabled = false; });
@@ -4236,31 +4263,45 @@ document.addEventListener('DOMContentLoaded', () => {
             window.dispatchEvent(new Event('pyas-policy-refresh'));
             return;
         }
-        await window.pywebview.api.update_config("first_launch", false);
 
-        const seq = ["autostart_switch", "suffix_switch", "process_switch", "suspend_switch", "load_switch", "document_switch", "system_switch", "network_switch", "driver_switch", "context_switch"];
-        
-        for (const key of seq) {
-            {
+        const toggles = Array.from(document.querySelectorAll('.toggle-switch input'));
+        const sequence = ["autostart_switch", "suffix_switch", "process_switch", "suspend_switch", "load_switch", "document_switch", "system_switch", "network_switch", "driver_switch", "context_switch"];
+        let complete = true;
+        try {
+            for (const key of sequence) {
                 const toggle = document.querySelector(`.toggle-switch input[data-config-key="${key}"]`);
-                if (toggle) {
-                    toggle.checked = true;
-                    try {
-                        const res = await window.pywebview.api.update_config(key, true);
-                        if (res !== undefined && res !== null) toggle.checked = res;
-                    } catch { toggle.checked = false; } 
-                    finally { toggle.disabled = false; }
-                    if (appState.configCache) appState.configCache[key] = toggle.checked;
-                    await new Promise(r => setTimeout(r, 100));
+                let enabled = false;
+                try {
+                    enabled = await api.update_config(key, true) === true;
+                } catch (error) {
+                    console.error("PYAS first launch:", error);
                 }
+                if (toggle) {
+                    toggle.checked = enabled;
+                    toggle.disabled = false;
+                    if (appState.configCache) appState.configCache[key] = enabled;
+                }
+                complete = complete && enabled;
+                await new Promise(resolve => setTimeout(resolve, 100));
             }
+            if (complete) {
+                complete = await api.update_config("first_launch", false) === false;
+            }
+            if (complete) appState.firstLaunch = false;
+        } catch (error) {
+            complete = false;
+            console.error("PYAS first launch:", error);
+        } finally {
+            toggles.forEach(toggle => toggle.disabled = false);
         }
-        document.querySelectorAll('.toggle-switch input').forEach(t => { t.disabled = false; });
-        appState.firstLaunch = false;
+        if (!complete) {
+            await api.show_alert(getMsg("title_error"), getMsg("msg_first_launch_incomplete"), "error");
+        }
         await window.refreshContextMenuStatus();
         syncInteractiveTimeoutState();
         if (appState.configCache) {
             updateProtectionLights(appState.configCache);
         }
     };
+
 });

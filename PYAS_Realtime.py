@@ -613,7 +613,7 @@ class RealtimeMixin:
                 path = entry.get("file") if isinstance(entry, dict) else entry
 
                 if path:
-                    self.lock_file(path, True, quiet=True)
+                    self._lock_file(path, True, quiet=True)
 
             for file_path, _ in self.yield_files(self.path_user):
                 with self.lock_config:
@@ -811,13 +811,13 @@ class RealtimeMixin:
                         interactive_mode = self.pyas_config.get("interactive_switch", False)
 
                     if interactive_mode:
-                        self.lock_file(file_path, True, quiet=True)
+                        self._lock_file(file_path, True, quiet=True)
 
                     if self.request_block_decision("File Block", source=file_path, detection=result):
                         quarantined = 0
                         try:
                             quarantined = self.manage_named_list(
-                                "quarantine", [file_path], action="add", lock_func=self.lock_file
+                                "quarantine", [file_path], action="add", lock_func=self._lock_file
                             )
                         except Exception:
                             log_exception("PYAS_Realtime.handle_new_file.quarantine")
@@ -833,7 +833,7 @@ class RealtimeMixin:
                         )
                     else:
                         if interactive_mode:
-                            self.lock_file(file_path, False, quiet=True)
+                            self._lock_file(file_path, False, quiet=True)
 
                         self.write_log("INFO", "File Allow", source=file_path)
             finally:

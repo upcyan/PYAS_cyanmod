@@ -344,6 +344,8 @@ class ConfigMixin:
     def get_config(self):
         with self.lock_config:
             cfg = self.pyas_config.copy()
+            api_key = cfg.pop("api_key", None)
+            cfg["api_key_configured"] = isinstance(api_key, str) and bool(api_key.strip())
             cfg["autostart_mode"] = self.autostart_mode
             cfg["upstream_tracked"] = UPSTREAM_TRACKED
             # 界面据此在版本号后挂「开发者模式」标识;不读生成文件时按普通模式

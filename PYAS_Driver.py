@@ -1346,7 +1346,7 @@ class DriverMixin:
                 log_exception("PYAS_Driver.DriverMixin.clear_driver_rules:723")
                 return False
 
-    def load_driver_rule_file(self, json_path):
+    def _load_driver_rule_file(self, json_path):
         with self.lock_driver:
             if not self.driver_port:
                 return False
@@ -1357,6 +1357,9 @@ class DriverMixin:
                 return False
 
             nt_path = f"\\??\\{norm_path}"
+
+            if "\0" in nt_path or len(nt_path.encode("utf-16-le", errors="surrogatepass")) >= PYAS_USER_MESSAGE.Path.size:
+                return False
 
             msg = PYAS_USER_MESSAGE()
             msg.Command = 3
@@ -1543,7 +1546,7 @@ class DriverMixin:
                 load_failed = False
 
                 for rule_file in rule_files:
-                    if self.driver_stop_event.is_set() or not self.load_driver_rule_file(rule_file):
+                    if self.driver_stop_event.is_set() or not self._load_driver_rule_file(rule_file):
                         load_failed = True
                         break
 

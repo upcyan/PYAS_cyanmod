@@ -10,7 +10,7 @@ from PYAS_LogTexts import LOG_TEXTS as _LT
 class ThreatMixin:
     def manage_named_list(self, list_key, files, action="add", lock_func=None):
         if list_key == "quarantine" and lock_func is None:
-            lock_func = self.lock_file
+            lock_func = self._lock_file
 
         norm_paths = self.norm_path(files or [], must_exist=False)
 
@@ -55,7 +55,7 @@ class ThreatMixin:
 
                 for f in os.listdir(self.path_rules):
                     if f.lower().endswith(".json"):
-                        self.load_driver_rule_file(os.path.join(self.path_rules, f))
+                        self._load_driver_rule_file(os.path.join(self.path_rules, f))
 
             return len(acted_items)
 
@@ -178,7 +178,7 @@ class ThreatMixin:
                         np = self.norm_path(val, must_exist=False)
 
                         if np and os.path.normcase(np) in norm_paths_to_remove:
-                            self.lock_file(val, False)
+                            self._lock_file(val, False)
 
             new_list = []
             removed_items = []
@@ -294,7 +294,7 @@ class ThreatMixin:
                         break
 
                 if was_locked:
-                    self.lock_file(src, False)
+                    self._lock_file(src, False)
 
             try:
                 if os.path.isdir(src):
@@ -323,6 +323,6 @@ class ThreatMixin:
                 )
             finally:
                 if was_locked:
-                    self.lock_file(src, True)
+                    self._lock_file(src, True)
 
         return extracted_count > 0

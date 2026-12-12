@@ -10,6 +10,7 @@ from itertools import islice
 import ctypes
 import ctypes.wintypes
 from PYAS_Tools import MEMORY_BASIC_INFORMATION
+from PYAS_WinAPI import ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, FILE_SCAN_RETRY_SECONDS
 from PYAS_Cloud import CloudQueueMixin
 from PYAS_Behavior import MISS_PRUNE_ROUNDS
 from PYAS_Detection import DetectionResult, detection_result
@@ -176,10 +177,18 @@ class ScannerMixin(CloudQueueMixin):
                 # 开关期望值与实际生效状态的启动核对:起不来的防护不在界面
                 # 上冒充运行中(显示值纠正为实际,不回写策略文档)
                 self.reconcile_switch_display()
+                ready = True
 
         except Exception as e:
             log_exception("PYAS_Scanner.ScannerMixin.init_engine_thread:72")
             self.write_log("WARN", "init_engine_thread", detail=str(e), success=False)
+
+        # 引擎就绪握手(上游):结果经 ui_queue 推给页面,首次启动流程据此推进
+        with self.lock_config:
+            self.engine_ready = ready
+        if getattr(self, "_window", None):
+            self.ui_queue.put(f"window.onEngineReady?.({json.dumps(ready)});")
+        return ready
 
     def yield_files(self, targets):
         if isinstance(targets, str):
@@ -209,7 +218,7 @@ class ScannerMixin(CloudQueueMixin):
             return bool(getattr(st, "st_file_attributes", 0) & 0x400)
         except OSError:
             log_exception("PYAS_Scanner.ScannerMixin._is_reparse_point:101")
-            return False
+            return True
 
     AMSI_SCRIPT_EXTS = frozenset({
         ".js", ".jse", ".vbs", ".vbe", ".wsf", ".wsh", ".ps1", ".psm1",
@@ -298,7 +307,7 @@ class ScannerMixin(CloudQueueMixin):
             detail=self._loc(_LT["scan_deferred"]).format(error),
         )
 
-    def safe_scan_engine(self, file_path):
+    def safe_scan_engine(self, file_path, *, retry_attempt=0):
         norm_path = self.norm_path(file_path)
 
         if not norm_path:
@@ -383,17 +392,17 @@ class ScannerMixin(CloudQueueMixin):
         finally:
             self.kernel32.CloseHandle(gate)
 
-    def _retry_verified_scan(self, file_path):
+    def _retry_verified_scan(self, file_path, retry_attempt):
         if self.closing or not os.path.isfile(file_path):
             return
 
-        result = self.safe_scan_engine(file_path)
+        result = self.safe_scan_engine(file_path, retry_attempt=retry_attempt)
 
         if result:
             if self.request_block_decision("Deferred Scan Block", source=file_path, detection=result):
                 try:
                     self.manage_named_list(
-                        "quarantine", [file_path], action="add", lock_func=self.lock_file
+                        "quarantine", [file_path], action="add", lock_func=self._lock_file
                     )
                 except Exception:
                     log_exception("PYAS_Scanner._retry_verified_scan.quarantine")
@@ -531,7 +540,7 @@ class ScannerMixin(CloudQueueMixin):
                 try:
                     with self.lock_file_ops:
                         if norm_path in self.virus_lock:
-                            self.lock_file(norm_path, False)
+                            self._lock_file(norm_path, False)
                             was_locked = True
 
                     if self.is_in_whitelist(norm_path):
@@ -584,7 +593,7 @@ class ScannerMixin(CloudQueueMixin):
 
                 finally:
                     if was_locked:
-                        self.lock_file(norm_path, True)
+                        self._lock_file(norm_path, True)
 
         finally:
             with self.lock_virus:
@@ -762,7 +771,7 @@ class ScannerMixin(CloudQueueMixin):
         try:
             with self.lock_file_ops:
                 if file_path in self.virus_lock:
-                    self.lock_file(file_path, False)
+                    self._lock_file(file_path, False)
 
             target_key = os.path.normcase(self.norm_path(file_path, must_exist=False) or file_path)
 
@@ -793,7 +802,7 @@ class ScannerMixin(CloudQueueMixin):
             pass
         except Exception as e:
             log_exception("PYAS_Scanner.ScannerMixin._retry_virus_delete:486")
-            self.lock_file(file_path, True, quiet=True)
+            self._lock_file(file_path, True, quiet=True)
             self._queue_virus_delete(file_path)
             self.write_log("INFO", "Virus Delete Deferred", source=file_path, detail=str(e))
             return
@@ -819,6 +828,9 @@ class ScannerMixin(CloudQueueMixin):
         )
 
     def solve_scan(self, file_paths):
+        if not isinstance(file_paths, (list, tuple)) or not file_paths:
+            return []
+
         deleted_paths = []
         proc_map = {}
 
@@ -834,28 +846,34 @@ class ScannerMixin(CloudQueueMixin):
 
         with self.lock_virus:
             deleted_set = set()
+            result_paths = {os.path.normcase(path): path for path in self.virus_results}
+            handled = set()
 
             for raw_path in file_paths:
-
-                path = self.norm_path(raw_path, must_exist=False)
-
-                if not path:
+                if not isinstance(raw_path, str) or not raw_path or "\0" in raw_path:
                     continue
+                normalized = self.norm_path(raw_path, must_exist=False)
+                if not normalized:
+                    continue
+                path_key = os.path.normcase(normalized)
+                path = result_paths.get(path_key)
+                if path is None or path_key in handled:
+                    continue
+                handled.add(path_key)
 
                 current_time = time.time()
 
                 if current_time - last_update >= 0.05:
-                    self.evaluate_js_safe(
-                        f"if(window.updateDeleteProgress) window.updateDeleteProgress({json.dumps(path.replace(os.sep, '/'))});"
-                    )
+                    if self._window:
+                        self.ui_queue.put(
+                            f"if(window.updateDeleteProgress) window.updateDeleteProgress({json.dumps(path.replace(os.sep, '/'))});"
+                        )
 
                     last_update = current_time
 
                 try:
                     if path in self.virus_lock:
-                        self.lock_file(path, False)
-
-                    path_key = os.path.normcase(path)
+                        self._lock_file(path, False)
 
                     if path_key in proc_map:
                         for pid in proc_map[path_key]:
@@ -873,7 +891,7 @@ class ScannerMixin(CloudQueueMixin):
                         os.remove(path)
                     except Exception as e:
                         log_exception("PYAS_Scanner.ScannerMixin.solve_scan:544")
-                        self.lock_file(path, True, quiet=True)
+                        self._lock_file(path, True, quiet=True)
                         self._queue_virus_delete(path)
                         self.write_log("INFO", "Virus Delete Deferred", source=path, detail=str(e))
                         continue
@@ -892,7 +910,7 @@ class ScannerMixin(CloudQueueMixin):
 
                 except Exception as e:
                     log_exception("PYAS_Scanner.ScannerMixin.solve_scan:555")
-                    self.lock_file(path, True)
+                    self._lock_file(path, True)
                     self.write_log(
                         "SCAN",
                         "Virus Delete",
@@ -923,9 +941,10 @@ class ScannerMixin(CloudQueueMixin):
             "german_switch": f"Verbleibende Viren: {remaining}, gelöschte Dateien: {len(deleted_paths)}.",
         }
 
-        self.evaluate_js_safe(
-            f"if(window.finishScan) window.finishScan({json.dumps(messages)}, {remaining});"
-        )
+        if self._window:
+            self.ui_queue.put(
+                f"if(window.finishScan) window.finishScan({json.dumps(messages)}, {remaining});"
+            )
 
         return deleted_paths
 

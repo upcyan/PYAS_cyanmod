@@ -272,7 +272,7 @@ class ProtectMixin(DialogMixin, DriverMixin, SystemMixin, RealtimeMixin, PopupWi
             if success or not self._queue_file_lock(file_path, error):
                 self._finish_file_lock(file_path, pending, success, error)
 
-    def lock_file(self, target_path, lock, quiet=False):
+    def _lock_file(self, target_path, lock, quiet=False):
         if lock:
             if not os.path.exists(target_path):
                 return False
@@ -364,9 +364,9 @@ class ProtectMixin(DialogMixin, DriverMixin, SystemMixin, RealtimeMixin, PopupWi
                         continue
 
                     if os.path.isdir(file_path):
-                        self.lock_file(file_path, True, quiet=True)
+                        self._lock_file(file_path, True, quiet=True)
                     elif file_path not in locked_keys:
-                        self.lock_file(file_path, True, quiet=True)
+                        self._lock_file(file_path, True, quiet=True)
 
             except Exception:
                 log_exception("PYAS_Protect.ProtectMixin.relock_file:201")
