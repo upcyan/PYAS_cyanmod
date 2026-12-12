@@ -685,7 +685,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     (item.pid !== undefined && item.pid !== null && item.pid !== '') ? `data-pid="${escapeHtml(String(item.pid))}"` : ''
                 ].filter(Boolean).join(' ');
 
-                return `<li class="manage-list-item" ${rowAttrs}><input type="checkbox" value="${escapeHtml(itemValStr)}" ${isChecked ? 'checked' : ''} data-path="${escapeHtml(item.path || '')}"><div class="manage-list-item-content">${rowColsHtml}</div></li>`;
+                return `<li class="manage-list-item" ${rowAttrs}><input type="checkbox" value="${escapeHtml(itemValStr)}" ${isChecked ? 'checked' : ''} data-path="${escapeHtml(item.path || '')}" data-created="${escapeHtml(item.created || '')}"><div class="manage-list-item-content">${rowColsHtml}</div></li>`;
             }).join('');
 
             if (displayData.length > MAX_ITEMS) {
@@ -2471,43 +2471,119 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 
+    let shredderBusy = false;
+
+    const refreshShredder = async (action = 'list', selected = []) => {
+        const api = window.pywebview?.api;
+        if (!api || shredderBusy) return;
+        shredderBusy = true;
+        const page = document.getElementById('shredder_window');
+        page.setAttribute('aria-busy', 'true');
+        try {
+            const result = await api.manage_shredder(action, selected);
+            if (!result || result.cancelled || result.busy) return;
+            if (result.items) {
+                renderDataGrid('#shredder_window', result.items, cols.shredder, 'id', false);
+            }
+            if (result.failure_count || ['shred', 'unlock'].includes(action)) {
+                const summary = getMsg('shredder_result')
+                    .replace('{done}', result.completed).replace('{failed}', result.failure_count);
+                const failures = result.failures.slice(0, 5);
+                const diagnostic = key => dict[appState.lang]?.[key] ?? dict.english_switch[key];
+                const details = failures.map(item => {
+                    const stageKey = {
+                        add: 'shredder_stage_add', open: 'shredder_stage_open',
+                        streams: 'shredder_stage_streams', overwrite: 'shredder_stage_overwrite',
+                        delete: 'shredder_stage_delete', unlock: 'btn_unlock_item'
+                    }[item.stage];
+                    const stage = stageKey ? diagnostic(stageKey) : '';
+                    const hint = item.winerror === 5 ? diagnostic('shredder_access_denied') :
+                        [32, 33, 1224].includes(item.winerror) ? diagnostic('shredder_file_busy') : '';
+                    const partial = item.overwriting ? diagnostic('shredder_partial') : '';
+                    const restore = item.restore_error ?
+                        diagnostic('shredder_restore_failed').replace('{error}', item.restore_error) : '';
+                    const message = item.file_changed ? diagnostic('shredder_file_changed') : item.message;
+                    return [item.path, [stage, message].filter(Boolean).join(' - '), hint, partial, restore]
+                        .filter(Boolean).join('\n');
+                });
+                if (result.failure_count > failures.length) {
+                    details.push(diagnostic('shredder_more_failures').replace('{count}', result.failure_count - failures.length));
+                }
+                await api.show_alert(getMsg('manage_shredder'), [summary, ...details].join('\n\n'),
+                    result.failure_count ? 'warning' : 'info');
+            }
+        } catch (error) {
+            console.error('File shredder operation failed', error);
+            await api.show_alert(getMsg('manage_shredder'), getMsg('shredder_error'), 'warning');
+        } finally {
+            page.removeAttribute('aria-busy');
+            shredderBusy = false;
+        }
+    };
+
+    document.getElementById('shredder_select')?.addEventListener('change', async (e) => {
+        const action = e.target.value;
+        if (action === 'none' || shredderBusy || !window.pywebview) {
+            updateCustomSelectUI('shredder_select', 'none');
+            return;
+        }
+
+        const selected = getCheckedValues('#shredder_window');
+        if (!['add_file', 'add_path'].includes(action) &&
+            !requireCheckedItems('shredder_select', selected.length)) return;
+        updateCustomSelectUI('shredder_select', 'none');
+        if (action === 'view' && selected.length > 1 && !await window.pywebview.api.show_confirm(
+            getMsg('title_prompt'), getMsg('msg_view_items_confirm')
+        )) return;
+        await refreshShredder(action, selected);
+    });
+
+    const viewSelectedItems = async (paths, selectedCount) => {
+        try {
+            if (selectedCount > 1 && !await window.pywebview.api.show_confirm(
+                getMsg("title_prompt"), getMsg("msg_view_items_confirm")
+            )) return;
+            paths.forEach(path => window.pywebview.api.open_file_location(path));
+        } catch (error) {
+            console.error('Failed to view selected items:', error);
+        }
+    };
+
     document.getElementById('taskmgr_select')?.addEventListener('change', (e) => {
         const val = e.target.value;
         const checkedCbs = document.querySelectorAll('#taskmgr_window .manage-list-item input[type="checkbox"]:checked');
-        if (checkedCbs.length === 0 || !window.pywebview) return updateCustomSelectUI('taskmgr_select', 'none');
+        if (val === 'none' || !window.pywebview || !requireCheckedItems('taskmgr_select', checkedCbs.length)) return;
 
         if (val === 'view') {
-            checkedCbs.forEach(cb => {
-                if (cb.dataset.path && cb.dataset.path !== "path_unknown") window.pywebview.api.open_file_location(cb.dataset.path);
-            });
+            const paths = Array.from(checkedCbs).map(cb => cb.dataset.path).filter(p => p && p !== "path_unknown");
+            viewSelectedItems(paths, checkedCbs.length);
         } else if (val === 'end') {
             window.pywebview.api.show_confirm(getMsg("msg_end_proc_title"), getMsg("msg_end_proc_confirm")).then(res => {
-                if (res) Promise.all(Array.from(checkedCbs).map(cb => window.pywebview.api.kill_process(parseInt(cb.value)))).then(() => fetchProcs());
+                if (res) Promise.all(Array.from(checkedCbs).map(cb => window.pywebview.api.kill_process(Number(cb.value), cb.dataset.created))).then(() => fetchProcs());
             });
         } else if (val === 'quarantine' || val === 'whitelist') {
             const paths = Array.from(checkedCbs).map(cb => cb.dataset.path).filter(p => p && p !== "path_unknown");
             if (paths.length > 0) {
                 const listKey = val === 'quarantine' ? 'quarantine' : 'white_list';
                 window.pywebview.api.manage_named_list(listKey, paths, 'add').then(() => {
-                    Promise.all(Array.from(checkedCbs).map(cb => window.pywebview.api.kill_process(parseInt(cb.value)))).then(() => fetchProcs());
+                    Promise.all(Array.from(checkedCbs).map(cb => window.pywebview.api.kill_process(Number(cb.value), cb.dataset.created))).then(() => fetchProcs());
                 });
             }
         }
         updateCustomSelectUI('taskmgr_select', 'none');
     });
-    
+
     document.getElementById('netmon_select')?.addEventListener('change', (e) => {
         const val = e.target.value;
         const checkedCbs = document.querySelectorAll('#netmon_window .manage-list-item input[type="checkbox"]:checked');
-        if (checkedCbs.length === 0 || !window.pywebview) return updateCustomSelectUI('netmon_select', 'none');
+        if (val === 'none' || !window.pywebview || !requireCheckedItems('netmon_select', checkedCbs.length)) return;
 
         if (val === 'view') {
-            checkedCbs.forEach(cb => {
-                if (cb.dataset.path && cb.dataset.path !== "path_unknown") window.pywebview.api.open_file_location(cb.dataset.path);
-            });
+            const paths = Array.from(checkedCbs).map(cb => cb.dataset.path).filter(p => p && p !== "path_unknown");
+            viewSelectedItems(paths, checkedCbs.length);
         } else if (val === 'end') {
             window.pywebview.api.show_confirm(getMsg("msg_end_proc_title"), getMsg("msg_end_proc_confirm")).then(res => {
-                if (res) Promise.all(Array.from(checkedCbs).map(cb => window.pywebview.api.kill_process(parseInt(cb.value)))).then(() => fetchNetmon());
+                if (res) Promise.all(Array.from(checkedCbs).map(cb => window.pywebview.api.kill_process(Number(cb.value), cb.dataset.created))).then(() => fetchNetmon());
             });
         }
         updateCustomSelectUI('netmon_select', 'none');
@@ -2516,15 +2592,14 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('startup_select')?.addEventListener('change', (e) => {
         const val = e.target.value;
         const checked = getCheckedValues('#startup_window');
-        if (checked.length > 0 && window.pywebview) {
-            if (val === 'enable' || val === 'disable') {
-                const widget = document.querySelector('#startup_window .manage-widget');
-                if (widget && widget.gridState && widget.gridState.lastDisplayData) {
-                    widget.gridState.lastDisplayData.forEach(item => {
-                        if (checked.includes(item.id)) item.status = val === 'enable' ? 'status_enabled' : 'status_disabled';
-                    });
-                    widget.renderData();
-                }
+        if (val === 'none' || !window.pywebview || !requireCheckedItems('startup_select', checked.length)) return;
+        if (val === 'enable' || val === 'disable') {
+            const widget = document.querySelector('#startup_window .manage-widget');
+            if (widget && widget.gridState && widget.gridState.lastDisplayData) {
+                widget.gridState.lastDisplayData.forEach(item => {
+                    if (checked.includes(item.id)) item.status = val === 'enable' ? 'status_enabled' : 'status_disabled';
+                });
+                widget.renderData();
             }
         }
         window.pywebview.api.manage_startup(checked, val).then(fetchStartup);
