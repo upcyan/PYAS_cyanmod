@@ -125,7 +125,8 @@ class HelperFailureAttributionTests(unittest.TestCase):
         class FakePopen:
             def __init__(self, *args, **kwargs): captured.update(kwargs)
 
-        with patch.object(windows.subprocess, 'Popen', FakePopen):
+        with (patch.object(windows, '_environment', return_value=('system-directory', {})),
+              patch.object(windows.subprocess, 'Popen', FakePopen)):
             windows._run_broker('request', 'a' * 64,
                                  stdout=windows.subprocess.PIPE, stderr=windows.subprocess.PIPE)
         self.assertEqual(captured['stdout'], windows.subprocess.PIPE)

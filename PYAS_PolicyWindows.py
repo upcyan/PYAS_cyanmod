@@ -50,34 +50,13 @@ def _close(handle):
         function(handle)
 
 
-MODIFY_ACCESS = (0x10000 | 0x40000 | 0x80000 | 0x2 | 0x4 | 0x10 | 0x100)
-ANCESTOR_ACCESS = (0x2 | 0x4 | 0x40 | 0x40000 | 0x80000)
-
-
-class _GenericMapping(ctypes.Structure):
-    _fields_ = [('GenericRead', wt.DWORD), ('GenericWrite', wt.DWORD),
-                ('GenericExecute', wt.DWORD), ('GenericAll', wt.DWORD)]
-
-# Subjects that must never hold write access on a protected installation.
-UNTRUSTED_SIDS = {
-    'S-1-1-0',     # Everyone
-    'S-1-5-11',    # Authenticated Users
-    'S-1-5-32-545',  # Users
-    'S-1-5-32-546',  # Guests
-    'S-1-5-32-547',  # Power Users
-    'S-1-3-0',     # CREATOR OWNER
-    'S-1-3-1',     # CREATOR GROUP
-    'S-1-5-4',     # INTERACTIVE
-    'S-1-5-7',     # ANONYMOUS LOGON
-    'S-1-5-32-554',  # Builtin\Pre-Windows 2000 Compatible Access
-}
 # ACE inherit flags (wSection: AceFlags)
 ACE_OBJECT_INHERIT = 0x01
 ACE_CONTAINER_INHERIT = 0x02
 ACE_INHERIT_ONLY = 0x08      # this ACE does not apply to the object itself
 
 # Access-mask bits that let the holder modify content or the ACL.
-WRITE_BITS = 0x2 | 0x4 | 0x10 | 0x100 | 0x40000 | 0x80000
+WRITE_BITS = 0x2 | 0x4 | 0x10 | 0x100 | 0x10000 | 0x40000 | 0x80000
 
 
 def _ace_allows_write(mask, container):
@@ -93,9 +72,8 @@ def _ace_allows_write(mask, container):
     return bool(container and mask & 0x40)
 
 
-def _dacl_grants_untrusted_write(dacl, container, details):
-    """Any allow-ACE that applies to this object and grants a broad principal write
-    access disqualifies it. INHERIT_ONLY entries constrain children, not the object."""
+def _dacl_grants_untrusted_write(dacl, container, details, trusted_sids=INSTALLER_SIDS):
+    """Reject effective write grants outside the explicit trusted SID set."""
     if not dacl:
         details.update(reason='no discretionary ACL', stage='dacl')
         return True
@@ -121,14 +99,19 @@ def _dacl_grants_untrusted_write(dacl, container, details):
             details.update(reason='cannot read ACL entry', stage='GetAce',
                            winerror=ctypes.get_last_error())
             return None
-        kind = ctypes.c_ubyte.from_address(ace.value).value
-        if kind != 0:  # ACCESS_ALLOWED_ACE_TYPE only; deny and audit cannot widen access
-            continue
-        flags = ctypes.c_ubyte.from_address(ace.value + 1).value
+        kind, flags, ace_size = struct.unpack("<BBH", ctypes.string_at(ace, 4))
         # INHERIT_ONLY: the entry constrains children, not this object. Program Files
         # carries e.g. "CREATOR OWNER:(OI)(CI)(IO)(F)", which is not a grant here.
         if flags & ACE_INHERIT_ONLY:
             continue
+        if kind in (1, 6, 10, 12):  # Deny ACEs cannot grant access.
+            continue
+        if kind != 0:
+            details.update(reason='unsupported effective ACL entry', stage='dacl', ace_type=kind)
+            return None
+        if ace_size < 16 or 16 + 4 * ctypes.c_ubyte.from_address(ace.value + 9).value > ace_size:
+            details.update(reason='malformed ACL entry', stage='dacl')
+            return None
         mask = ctypes.c_uint32.from_address(ace.value + 4).value
         if not _ace_allows_write(mask, container):
             continue
@@ -137,14 +120,14 @@ def _dacl_grants_untrusted_write(dacl, container, details):
         if convert(ace.value + 8, ctypes.byref(text)):
             try: sid = text.value
             finally: kernel.LocalFree(ctypes.cast(text, ctypes.c_void_p))
-        if sid in UNTRUSTED_SIDS:
+        if sid not in trusted_sids:
             details.update(reason='a non-administrator can modify this object', stage='dacl',
                            writer_sid=sid, access_mask=hex(mask), ace_flags=hex(flags))
             return True
     details['stage'] = 'dacl-clean'
     return False
 def secure_path(path, directory=False, installation=False, ancestor=False, details=None):
-    """Verify the opened object; trust is decided by the OS, not by our ACE parser."""
+    """Inspect the ACL of the opened filesystem object."""
     if details is not None:
         details.update(path=str(path), stage='open')
     if os.name != 'nt':
@@ -194,7 +177,7 @@ def secure_path(path, directory=False, installation=False, ancestor=False, detai
             return False
         # An absent DACL grants everyone full control; never treat it as protected.
         probe = details if details is not None else {}
-        writable = _dacl_grants_untrusted_write(dacl, directory, probe)
+        writable = _dacl_grants_untrusted_write(dacl, directory, probe, trusted)
         if writable is None:
             return False
         if writable:
@@ -231,8 +214,8 @@ def installation_trust_issue():
     """Return a machine-readable reason when the helper is not protected, else None."""
     from PYAS_DataPaths import known_folder
     try:
-        base = os.path.normcase(os.path.realpath(known_folder(0x26)))
-        image = os.path.normcase(os.path.realpath(sys.executable))
+        base = os.path.normcase(os.path.abspath(known_folder(0x26)))
+        image = os.path.normcase(os.path.abspath(sys.executable))
         if os.path.commonpath([base, image]) != base:
             return json.dumps({'stage': 'location', 'path': image,
                                'reason': 'not installed under the protected Program Files folder'},
@@ -244,15 +227,16 @@ def installation_trust_issue():
         # layout; C:\\ intentionally lets users create their own folders, so checking
         # it would reject every normal installation.
         parent = os.path.dirname(image)
-        while parent and os.path.normcase(parent) != base:
+        while parent:
             details = {}
             if not secure_path(parent, True, installation=True, ancestor=True, details=details):
                 return json.dumps(details, ensure_ascii=False)
+            if parent == base:
+                return None
             next_parent = os.path.dirname(parent)
             if next_parent == parent: break
             parent = next_parent
-        if os.path.normcase(parent) != base:
-            return json.dumps({'stage': 'location', 'path': image,
+        return json.dumps({'stage': 'location', 'path': image,
                                'reason': 'installation path is not below Program Files'},
                               ensure_ascii=False)
     except (OSError, ValueError) as error:
@@ -420,37 +404,6 @@ try{
  if($held){$mutex.ReleaseMutex()};if($mutex){$mutex.Dispose()}
 }
 '''
-
-HELPER_LOG_SUFFIX = '.helper.log'
-
-
-def helper_log_path(request_path):
-    directory, name = os.path.split(os.fspath(request_path or ''))
-    if os.path.basename(directory) != 'PolicyRequests' or not name.endswith('.request'):
-        return None
-    nonce = name[:-len('.request')]
-    if len(nonce) != 32 or any(ch not in '0123456789abcdef' for ch in nonce):
-        return None
-    return os.path.join(directory, nonce + HELPER_LOG_SUFFIX)
-
-
-def write_helper_log(request_path, text):
-    """Bounded, fixed-format diagnostics; never request payload or secrets."""
-    path = helper_log_path(request_path)
-    if not path: return
-    try:
-        with open(path, 'wb') as stream: stream.write(text.encode('utf-8', 'replace')[:4096])
-    except OSError: pass
-
-
-def read_helper_log(request_path, limit=2048):
-    path = helper_log_path(request_path)
-    if not path: return ''
-    try:
-        with open(path, 'rb') as stream: raw = stream.read(limit)
-    except OSError: return ''
-    return ' '.join(raw.decode('utf-8', 'replace').split())
-
 
 BOOTSTRAP_LOG_NAME = 'policy-helper-bootstrap.log'
 
@@ -636,6 +589,7 @@ class WindowsPolicyLease:
             if issue:
                 raise PolicyDenied('The authorization helper must be installed in an administrator-owned directory: ' + issue)
             threading.Thread(target=self._elevate, daemon=True, name='PYAS.PolicyAuthorization').start()
+        phase = 'before broker readiness' if self.process is not None else 'before authorization readiness'
         deadline = time.monotonic() + 120
         ack = os.path.join(self.backend.root, '.auth-' + self.nonce + '.json')
         while time.monotonic() < deadline:
@@ -652,7 +606,7 @@ class WindowsPolicyLease:
                 except (OSError, ValueError): pass
             code = self._poll()
             if code is not None:
-                raise PolicyDenied(self._denied(code, 'before authorization readiness'))
+                raise PolicyDenied(helper_failure(code, phase))
             self.backend.pause()
         raise PolicyDenied('Administrator authorization timed out')
 
@@ -666,21 +620,6 @@ class WindowsPolicyLease:
             self.launch_done.set()
             if self.closed and self.native_process:
                 _close(self.native_process); self.native_process = None
-
-    def _denied(self, code, phase):
-        """Broker 的失败原因只在它自己的 stderr 里(helper 日志),把 win32 码捞出来。
-
-        没有这一句,用户只能看到「atomic policy replacement failed」,分不清是
-        共享冲突(别的进程正读着)、权限还是磁盘问题。
-        """
-        message = helper_failure(code, phase)
-        if code and (code & 0xFFFF0000) != 0x10000:
-            detail = read_helper_log(self.path, 8192)
-            marker = detail.find('policy replace failed')
-            if marker >= 0:
-                match = re.search(r'win32=0x[0-9A-F]{8}', detail[marker:])
-                if match: message += ' (' + match.group(0) + ')'
-        return message
 
     def _poll(self):
         if self.process is not None: return self.process.poll()
@@ -701,7 +640,8 @@ class WindowsPolicyLease:
             if code is not None:
                 document = self.backend.read_policy()
                 if code != 0 and (not document or document.get('_request') != self.nonce):
-                    raise PolicyDenied(self._denied(code, 'during policy commit'))
+                    phase = 'during policy commit' if self.process is None else 'during broker commit'
+                    raise PolicyDenied(helper_failure(code, phase))
                 if not document or document.get('_request') != self.nonce: raise PolicyDenied('Policy commit could not be confirmed')
                 self.committed = True
                 return document
@@ -728,6 +668,7 @@ class WindowsPolicyLease:
 HELPER_FAILURES = {
     1: 'frozen helper failed before Python initialization', 2: 'invalid or cancelled request', 3: 'broker failed', 4: 'broker timed out',
     5: 'helper did not receive an administrator token',
+    18: 'PowerShell broker exited before reporting a stage',
     11: 'request-owner verification failed', 12: 'PowerShell broker launch failed',
     13: 'helper installation is not trusted', 14: 'request owner is not the installed application',
     15: 'request header identity or hash does not match',
@@ -745,11 +686,14 @@ def helper_failure(code, phase):
     broker = 'broker' in phase
     if code & 0xFFFF0000 == 0x10000:
         reason = 'request verification failed (WinError ' + str(code & 0xFFFF) + ')'
-    elif broker:
+    elif code & 0xFFFF0000 == 0x20000:
+        reason = 'PowerShell broker launch failed (WinError ' + str(code & 0xFFFF) + ')'
+    elif code & 0xFFFF0000 == 0x30000:
+        reason = HELPER_FAILURES[49] + ' (win32=0x%08X)' % (0x80070000 | (code & 0xFFFF))
+    elif broker and code == 1:
         # Broker stages report their own number (40-49); a bare 1 means the
         # PowerShell host itself died before the script reached its reporting.
-        reason = ('PowerShell broker exited before reporting a stage' if code == 1
-                  else 'PowerShell broker exited ' + str(code))
+        reason = HELPER_FAILURES[18]
     else:
         reason = HELPER_FAILURES.get(code, 'unexpected process exit')
     message = 'Administrator helper exited ' + str(code) + ' ' + phase + ': ' + reason
@@ -797,31 +741,28 @@ def helper_main(arguments):
     if os.name != 'nt' or not getattr(sys, 'frozen', False) or len(arguments) != 2: return 2
     _, digest = arguments
     if len(digest) != 64 or any(ch not in '0123456789abcdef' for ch in digest): return 2
-    import time as _time
-    started = _time.time()
-    code = 11; phase = 'exited before helper initialization'
-    process = None
-    stdout_text = stderr_text = ''
+    code = 11
     try:
         import PYAS_PolicyNative
-        phase = 'during request verification'
         handles = PYAS_PolicyNative.verify_request_owner(request, digest)
         try:
-            try: process = _run_broker(request, digest, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try: process = _run_broker(request, digest, stderr=subprocess.PIPE)
             except OSError as error: code = 0x20000 | (getattr(error, 'winerror', 0) or 0); return code
             except Exception: code = 12; return code
-            phase = 'while waiting for the PowerShell broker'
-            # communicate() drains both pipes. Waiting first and reading after
-            # deadlocks as soon as the broker fills the pipe buffer, which is why
-            # the broker used to be detached from its own error output.
+            # Drain stderr while waiting so the broker cannot block on a full pipe.
             try:
-                out, err = process.communicate(timeout=150)
+                _, err = process.communicate(timeout=150)
                 code = process.returncode
             except subprocess.TimeoutExpired:
                 process.kill(); process.communicate()
                 code = 4; return code
-            stdout_text = (out or b'').decode('utf-8', 'replace')[-1200:]
-            stderr_text = (err or b'').decode('utf-8', 'replace')[-1200:]
+            if code == 1:
+                code = 18
+            elif code == 49:
+                # Return only the numeric HRESULT, never broker text or a log path.
+                match = re.search(rb'(?m)^policy replace failed win32=0x8007([0-9A-F]{4})\b', (err or b'')[-4096:])
+                if match:
+                    code = 0x30000 | int(match.group(1), 16)
             if code == 0:
                 # 提交成功:按请求要求以管理员令牌拉起新实例,把"授权+重启"
                 # 合并为一次 UAC。失败不影响提交结果本身
@@ -844,8 +785,4 @@ def helper_main(arguments):
                        'Reparse-point policy requests are not supported', 'Local request required'): code = 17
     except Exception:
         code = 11
-    finally:
-        write_helper_log(request, 'exit=' + str(code) + ' phase=' + phase
-                         + ' seconds=' + str(round(_time.time() - started, 1))
-                         + '\nstdout:\n' + stdout_text + '\nstderr:\n' + stderr_text)
     return code
