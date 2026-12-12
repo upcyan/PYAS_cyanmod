@@ -624,6 +624,11 @@ class RealtimeMixin:
                 if self.closing or not enabled:
                     break
 
+                # yield_files 可能产出 None 路径(目录枚举竞态,实测 2026-11-14
+                # normcase(None) TypeError 把恢复任务线程炸掉)
+                if not file_path:
+                    continue
+
                 if self.is_in_whitelist(file_path):
                     continue
 

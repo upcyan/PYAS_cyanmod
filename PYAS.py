@@ -1536,21 +1536,8 @@ class _MainMixin(PolicyAccessMixin, WindowsMixin, ConfigMixin, LogMixin, Runtime
         )  # MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND
         return result == 6  # IDYES
 
-    def evaluate_js_safe(self, js):
-        """关闭/销毁竞态下安全执行 JS:WebView2 已释放时 pywebview 会把
-        ObjectDisposedException 记成 ERROR 脚本错误 —— closing 或窗口已置空
-        时静默跳过;退出期间的 JS 本就无意义。返回 False 表示未执行。"""
-        if getattr(self, "closing", False) or self._window is None:
-            return False
-
-        try:
-            self._window.evaluate_js(js)
-            return True
-        except Exception:
-            if not getattr(self, "closing", False):
-                raise
-
-            return False
+    # evaluate_js_safe 已归位 RuntimeMixin(PYAS_Runtime),经 MRO 继承,
+    # 此处不再重复定义(2026-12-12:裸 RuntimeMixin 测试实例取不到该方法)
 
     def show_confirm(self, title, message):
         return self.user32.MessageBoxW(0, message, title, 0x00000004 | 0x00000020) == 6

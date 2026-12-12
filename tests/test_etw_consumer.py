@@ -358,6 +358,20 @@ class RecycleBinExclusionTests(unittest.TestCase):
 
         self.assertEqual(host.reached, [], "WindowsApps 路径默认即噪音,不触达台账/告警")
 
+    def test_windows_system_staging_dirs_are_noise_by_default(self):
+        """Windows 系统组件批量暂存不进溯源与启发(实测 2026 双误报):
+        svchost 批量写 AIDD 兼容性遥测缓冲 .txt(11-14)、DismHost 批量写
+        $WinREAgent 服务堆栈暂存 .rtf(12-12),均撞满 40 文档类阈值;
+        系统组件写入无勒索意义,豁免不放大风险。"""
+        host = self.make_host()
+
+        for index in range(3):
+            host._on_etw_write(700, "C:\\Windows\\appcompat\\AIDD\\Buffer\\aidd_6393018659243%02d.txt" % index)
+        for index in range(3):
+            host._on_etw_write(700, "C:\\$WinREAgent\\Scratch\\7CBD82BF-4D69-4346-8EBE-C7D1D934BEA1\\amd64_microsoft-windows-h..statement.resources_31bf3856ad364e35_10.0.26100.10247_ar-sa_e3e00810e5d5fcc3\\f\\vofflps%d.rtf" % index)
+
+        self.assertEqual(host.reached, [], "AIDD/$WinREAgent 系统暂存默认即噪音,不触达台账/告警")
+
     def test_edge_updater_image_assets_are_noise_with_unresolvable_writer(self):
         """程序区图片资产按扩展名豁免,写入方不可解析也放行:浏览器/商店
         更新器即抛即退(实测 2026-11-09 Edge 更新器 PID 连名字都解析不到,

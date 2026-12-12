@@ -6,6 +6,7 @@
 """
 
 import base64
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
@@ -201,14 +202,46 @@ class ElevatedPathTests(unittest.TestCase):
 
     def test_elevated_enable_uses_task_script(self):
         owner = self._owner()
-
-        self.assertTrue(owner.manage_autostart(True))
+        # 上游 3.7.6:任务脚本新增 StartupTasks 备份目录(machine_state_path
+        # 会真探测/修复 ProgramData ACL)——单测按文件哲学打桩注入
+        with patch('PYAS_Autostart.machine_state_path',
+                   return_value=tempfile.mkdtemp(prefix='pyas-autostart-test-')):
+            self.assertTrue(owner.manage_autostart(True))
         self.assertEqual(owner.autostart_mode, "task")
         self.assertIsNotNone(owner.powershell_script)
         self.assertIn("Schedule.Service", owner.powershell_script)
         # 提权路径成功后要清掉旧的 HKCU Run 条目,避免双入口
-        self.assertEqual(owner.registry_calls, [False],
-            "task 配置成功后应移除注册表旧入口")
+        # 上游 3.7.6 新契约:任务配置成功后先移除旧 HKCU 入口(False),
+        # 再安装静默登录启动器(True)——不再是「只清不装」
+        self.assertEqual(owner.registry_calls, [False, True],
+            "task 成功后应清旧入口并安装静默登录启动器")
+
+
+class TaskScriptResolveSidTests(unittest.TestCase):
+    """任务脚本里的 Resolve-Sid 必须容错:孤儿/改名账户 Translate 失败
+    返回 $null 走重注册自愈,不得硬抛中断自启动管理(实测 2026-12 每次
+    启动刷两条 WARN manage_autostart)。"""
+
+    def test_resolve_sid_is_failure_tolerant(self):
+        owner = _Owner(elevated=True)
+        owner.powershell_script = None
+
+        def fake_run_powershell(command, **kwargs):
+            owner.powershell_script = command
+            return type('R', (), {'returncode': 0, 'stdout': (
+                '{"verified": true, "taskName": "PYAS_Security_ATS_S-1-5-21-1-2-3-1001",'
+                ' "userSid": "S-1-5-21-1-2-3-1001", "enabled": true}'),
+                'stderr': ''})()
+
+        owner._run_powershell = fake_run_powershell
+        with patch('PYAS_Autostart.machine_state_path',
+                   return_value=tempfile.mkdtemp(prefix='pyas-autostart-test-')):
+            owner.manage_autostart(True)
+        script = owner.powershell_script
+        self.assertIn('function Resolve-Sid', script)
+        self.assertIn("-like 'S-1-*'", script)
+        self.assertIn('} catch {', script)
+        self.assertIn('return $null', script)
 
 
 if __name__ == "__main__":

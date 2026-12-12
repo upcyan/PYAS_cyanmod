@@ -177,3 +177,18 @@ class DialogResizeTests(unittest.TestCase):
     def test_missing_window_does_not_raise(self):
         api = _WebDecisionAPI(_FakeSession(None))
         self.assertFalse(api.resize(500))
+
+
+# 测试环境静默化:submit 驱动的真实 worker 不得弹原生 MessageBox
+# (威胁窗失败路径现在会走重试+原生裁决兜底, 退化 str 会话三连失败会
+# 真的弹窗到桌面;这里统一 stub,显式注入 retry_delays 的用例不受影响)。
+_orig_queue_init = _ThreatPromptQueue.__init__
+
+
+def _quiet_queue_init(self, *args, **kwargs):
+    kwargs.setdefault("retry_delays", (0,))
+    _orig_queue_init(self, *args, **kwargs)
+    self._native_verdict_prompt = lambda request: "block"
+
+
+_ThreatPromptQueue.__init__ = _quiet_queue_init

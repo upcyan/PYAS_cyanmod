@@ -259,33 +259,43 @@ class AutostartMixin:
             host = find_windows_tool("wscript.exe", logon=True)
             if not host:
                 raise OSError("The silent logon launcher host is unavailable")
-            script_path, _, status_path = self._autostart_launcher_paths(sid)
-            command = f'"{host}" //B //Nologo //E:JScript "{script_path}"'
-            if len(command) > 260:
-                raise OSError("The silent logon launcher command exceeds 260 characters")
-            directory = os.path.dirname(script_path)
-            temporary = None
             try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", encoding="utf-16", newline="\n", dir=directory,
-                    suffix=".js", delete=False,
-                ) as output:
-                    temporary = output.name
-                    output.write(self._autostart_launcher_script(sid, os.path.dirname(status_path)))
-                    output.flush()
-                    os.fsync(output.fileno())
-                os.replace(temporary, script_path)
+                script_path, _, status_path = self._autostart_launcher_paths(sid)
+                command = f'"{host}" //B //Nologo //E:JScript "{script_path}"'
+                if len(command) > 260:
+                    raise OSError("The silent logon launcher command exceeds 260 characters")
+                directory = os.path.dirname(script_path)
                 temporary = None
-            finally:
-                if temporary is not None:
-                    os.unlink(temporary)
-            token = uuid.uuid4().hex
-            exit_code = self._run_autostart_launcher_check(host, script_path, token)
-            if exit_code != 42:
-                raise OSError(f"Silent logon launcher check failed (exit code {exit_code})")
-            return self._reg_write(
-                winreg.HKEY_CURRENT_USER, run_key, value_name, winreg.REG_SZ, command
-            )
+                try:
+                    with tempfile.NamedTemporaryFile(
+                        mode="w", encoding="utf-16", newline="\n", dir=directory,
+                        suffix=".js", delete=False,
+                    ) as output:
+                        temporary = output.name
+                        output.write(self._autostart_launcher_script(sid, os.path.dirname(status_path)))
+                        output.flush()
+                        os.fsync(output.fileno())
+                    os.replace(temporary, script_path)
+                    temporary = None
+                finally:
+                    if temporary is not None:
+                        os.unlink(temporary)
+                token = uuid.uuid4().hex
+                exit_code = self._run_autostart_launcher_check(host, script_path, token)
+                if exit_code != 42:
+                    raise OSError(f"Silent logon launcher check failed (exit code {exit_code})")
+                return self._reg_write(
+                    winreg.HKEY_CURRENT_USER, run_key, value_name, winreg.REG_SZ, command
+                )
+            except PermissionError:
+                # 机器态目录(ProgramData\PYAS)3.7.6 起按仅管理员可写加固;
+                # 非提权启动复核拿不到写权限时(实测 2026-12-12 安装后首启
+                # Errno 13 中断启动),回退直启命令——与复核的 expected 同形,
+                # 后续启动保持静默,自启动不空转、启动不被中断
+                return self._reg_write(
+                    winreg.HKEY_CURRENT_USER, run_key, value_name, winreg.REG_SZ,
+                    f'"{self.file_pyas}" -hide',
+                )
 
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key, 0, winreg.KEY_SET_VALUE) as reg:
@@ -422,7 +432,14 @@ class AutostartMixin:
             + r"""
 function Resolve-Sid($UserId) {
     if ($UserId -like 'S-1-*') { return $UserId }
-    return ([Security.Principal.NTAccount]::new($UserId)).Translate([Security.Principal.SecurityIdentifier]).Value
+    # 孤儿/改名账户的 Translate 必然失败(实测 2026-12:每次启动刷两条
+    # WARN);返回 $null 让「是我们任务」的比对自然为 False,走重注册自愈,
+    # 而不是硬抛中断整个自启动管理。
+    try {
+        return ([Security.Principal.NTAccount]::new($UserId)).Translate([Security.Principal.SecurityIdentifier]).Value
+    } catch {
+        return $null
+    }
 }
 $Identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if ($Identity.User.Value -ne $Sid) {

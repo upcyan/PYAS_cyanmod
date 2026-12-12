@@ -301,6 +301,24 @@ class RuntimeMixin:
                 for _ in batch:
                     self.ui_queue.task_done()
 
+    def evaluate_js_safe(self, js):
+        """关闭/销毁竞态下安全执行 JS:WebView2 已释放时 pywebview 会把
+        ObjectDisposedException 记成 ERROR 脚本错误 —— closing 或窗口已置空
+        时静默跳过;退出期间的 JS 本就无意义。返回 False 表示未执行。
+
+        归属 RuntimeMixin(ui_dispatcher 是本类方法;此前定义在 WindowAPI,
+        裸 RuntimeMixin 测试实例取不到,2026-12-12 实测全量测试在
+        ui_dispatcher 用例挂死)。"""
+        if getattr(self, "closing", False) or self._window is None:
+            return False
+
+        try:
+            self._window.evaluate_js(js)
+            return True
+        except Exception:
+            if not getattr(self, "closing", False):
+                raise
+
     def start_feature_thread(self, target, switch):
         with self.lock_workers:
             existing = self.feature_workers.get(switch)

@@ -270,14 +270,19 @@ class QueueTests(unittest.TestCase):
     def test_factory_exception_does_not_strand_request(self):
         def session_factory(*args, **kwargs):
             raise RuntimeError('simulated construction failure')
-        queue = _ThreatPromptQueue(session_factory)
+        # 重试穷尽后走原生裁决兜底;测试打桩避免弹真实 Win32 窗,
+        # retry_delays=(0,) 单次尝试即可验证「失败不搁浅请求」契约
+        queue = _ThreatPromptQueue(session_factory, retry_delays=(0,))
         request = _DecisionRequest('english_switch', 'test', 'test', None)
         thread = threading.Thread(target=queue.submit, args=(request,))
-        with unittest.mock.patch('PYAS_Dialog.log_exception'):
+        with unittest.mock.patch('PYAS_Dialog.log_exception'),                 unittest.mock.patch.object(queue, '_native_verdict_prompt',
+                                           return_value='block') as native:
             thread.start()
             thread.join(2)
         self.assertFalse(thread.is_alive())
         self.assertTrue(request.done.is_set())
+        self.assertEqual(request.choice, 'block')
+        native.assert_called_once()
         queue.close()
 
     def test_close_minimizes_without_decision(self):
@@ -298,6 +303,23 @@ class QueueTests(unittest.TestCase):
         session._decide = Mock()
         session.wndproc(123, WM_TIMER, ID_COUNTDOWN_TIMER, 0)
         session._decide.assert_not_called()
+
+
+
+
+# 测试环境静默化:submit 驱动的真实 worker 不得弹原生 MessageBox
+# (威胁窗失败路径现在会走重试+原生裁决兜底, 退化 str 会话三连失败会
+# 真的弹窗到桌面;这里统一 stub,显式注入 retry_delays 的用例不受影响)。
+_orig_queue_init = _ThreatPromptQueue.__init__
+
+
+def _quiet_queue_init(self, *args, **kwargs):
+    kwargs.setdefault("retry_delays", (0,))
+    _orig_queue_init(self, *args, **kwargs)
+    self._native_verdict_prompt = lambda request: "block"
+
+
+_ThreatPromptQueue.__init__ = _quiet_queue_init
 
 
 if __name__ == '__main__':

@@ -158,6 +158,11 @@ class ConfigMixin:
             "document_switch", "system_switch", "network_switch", "driver_switch",
             "sensitive_switch", "extension_switch", "cloud_switch", "suffix_switch",
             "autostart_switch", "context_switch",
+            # AI 权限键:下方 epoch 失效分支本就按这两个键设计(快速关/开
+            # 必须换代),白名单此前漏了它们——经 PolicyAccess 门后的真实
+            # 写入落到这里被 else 一律拒成 None(POLICY BOOL_KEYS 里两者
+            # 本就存在;2026-12-12 由 test_ai_cache_scope 捕获)
+            "ai_assist_switch", "ai_auto_execute",
         ):
             if not isinstance(value, bool):
                 return None
