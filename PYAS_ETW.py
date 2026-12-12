@@ -2143,13 +2143,21 @@ class EtwMixin:
     def _etw_path_noise(path: str) -> bool:
         """不参与溯源与勒索启发的路径:回收站(用户主动清空,风暴会冲掉
         溯源缓存并刷误报)、IM 聊天数据目录与 MSIX 包目录(应用自身
-        缓存/资产 churn,安装器批量更新图标即勒索误报形态)。"""
+        缓存/资产 churn,安装器批量更新图标即勒索误报形态)、Windows
+        系统组件的批量暂存(AIDD 兼容性遥测缓冲 svchost 批量写 .txt、
+        $WinREAgent 服务堆栈暂存 DISM 批量写 .rtf,均实测误报)。"""
         path_lower = path.lower()
 
         if "$recycle.bin" in path_lower:
             return True
 
         if WINDOWSAPPS_MARKER in path_lower:
+            return True
+
+        if "\\windows\\appcompat\\aidd\\" in path_lower:
+            return True
+
+        if "\\$winreagent\\" in path_lower:
             return True
 
         return any(marker in path_lower for marker in IM_CACHE_MARKERS)

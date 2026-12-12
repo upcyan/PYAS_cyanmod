@@ -71,6 +71,18 @@ class SilentAutostartTests(unittest.TestCase):
         self.assertLessEqual(len(command), 260)
         self.assertEqual(events, ["check", "write"])
 
+    def test_unwritable_machine_state_falls_back_to_plain_command(self):
+        # 3.7.6 加固后 ProgramData\PYAS 仅管理员可写;非提权启动复核
+        # 拿不到写权限时(2026-12-12 实测 Errno 13 中断首启)回退直启命令,
+        # 不跑启动器检查、不写机器态文件,自启动不空转
+        check = mock.Mock(return_value=42)
+        self.app._run_autostart_launcher_check = check
+        fixture_state.side_effect = PermissionError("machine state is protected")
+        self.assertTrue(self.app._set_registry_autostart(True))
+        written = self.app._reg_write.call_args.args[-1]
+        self.assertEqual(written, f'"{self.app.file_pyas}" -hide')
+        check.assert_not_called()
+
     def test_stale_check_cannot_install_a_launcher_that_did_not_run(self):
         self.app._run_autostart_launcher_check = mock.Mock(side_effect=self.check_result)
         self.assertTrue(self.app._set_registry_autostart(True))

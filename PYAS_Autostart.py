@@ -299,10 +299,11 @@ class AutostartMixin:
             sid = self._get_autostart_user_sid()
             try:
                 command = self._install_logon_launcher(sid)
-            except OSError as error:
-                # 未提权时受保护目录不可写(登录脚本位置在 ProgramData)。不能沿用
-                # 3.7.6 的写法让临时文件创建一路重试,也不能把登录脚本降级写到
-                # 用户可写目录 —— 退回普通的静默启动命令,开机自启照样生效。
+            except (PermissionError, FileNotFoundError) as error:
+                # 未提权时受保护目录不可写/登录目录不存在(ProgramData):退回
+                # 普通的静默启动命令,开机自启照样生效。其余 OSError(命令超长、
+                # 宿主缺失、启动器自检失败)如实上抛,由调用方记为失败 —— 不能
+                # 把配置错误静默吞成降级(超长用例契约:必须抛出且不写注册表)。
                 self.write_log(
                     "WARN", "manage_autostart",
                     detail=f"silent logon launcher unavailable: {error}", success=False,
@@ -447,7 +448,14 @@ class AutostartMixin:
             + r"""
 function Resolve-Sid($UserId) {
     if ($UserId -like 'S-1-*') { return $UserId }
-    return ([Security.Principal.NTAccount]::new($UserId)).Translate([Security.Principal.SecurityIdentifier]).Value
+    # 孤儿/改名账户的 Translate 必然失败(实测 2026-12:每次启动刷两条
+    # WARN);返回 $null 让「是我们任务」的比对自然为 False,走重注册自愈,
+    # 而不是硬抛中断整个自启动管理。
+    try {
+        return ([Security.Principal.NTAccount]::new($UserId)).Translate([Security.Principal.SecurityIdentifier]).Value
+    } catch {
+        return $null
+    }
 }
 $Identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if ($Identity.User.Value -ne $Sid) {

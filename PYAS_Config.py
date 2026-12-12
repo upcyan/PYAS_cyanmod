@@ -176,6 +176,16 @@ class ConfigMixin:
                 old_value = self.pyas_config.get(key)
 
                 if old_value == value:
+                    # 上游 3.7.6:首启复核未完成时重开自启动/右键菜单,按已存意图立即补执行
+                    verify_first_launch = value is True and self.pyas_config.get("first_launch", False)
+
+                    if verify_first_launch and key == "autostart_switch":
+                        verified = self.autostart_mode == "task" or self.manage_autostart(True)
+                        return True if verified else None
+
+                    if verify_first_launch and key == "context_switch":
+                        return True if self.register_context_menu(True) else None
+
                     return value
 
                 defer_driver_disable = key == "driver_switch" and not value

@@ -153,6 +153,58 @@ class StarterTests(unittest.TestCase):
                 self.assertFalse(worker.is_alive())
 
 
+class ThreatWindowRetryTests(unittest.TestCase):
+    """威胁窗 WebView2 初始化失败的阶梯重试(实测 2026-12-11:Runtime
+    自动更新窗口期三连败,弹窗不可用直接静默隔离)。重试成功则正常
+    出窗;三连败才走 failure_notify + 原生裁决。"""
+
+    def _request(self):
+        request = _DecisionRequest('english_switch', 't', 'm', None)
+        return request
+
+    def test_retry_succeeds_after_transient_failures(self):
+        attempts = []
+        class FlakyFactory:
+            def __init__(self, fail_times):
+                self.fail_times = fail_times
+            def __call__(self, *a, **kw):
+                attempts.append(1)
+                if len(attempts) <= self.fail_times:
+                    raise RuntimeError('Threat window UI failed to initialize')
+                session = Mock()
+                session.ready = threading.Event()
+                session.run = lambda: None
+                return session
+        notify = Mock()
+        queue = _ThreatPromptQueue(session_factory=FlakyFactory(fail_times=2),
+            failure_notify=notify, retry_delays=(0, 0.01, 0.02))
+        request = self._request()
+        try:
+            queue.submit(request)
+            self.assertTrue(request.done.wait(3))
+            self.assertEqual(len(attempts), 3)
+            notify.assert_not_called()
+            self.assertEqual(request.choice, 'block')
+        finally:
+            queue.close()
+
+    def test_all_attempts_fail_falls_back_to_native_verdict(self):
+        def broken_factory(*a, **kw):
+            raise RuntimeError('Threat window UI failed to initialize')
+        notify = Mock()
+        queue = _ThreatPromptQueue(session_factory=broken_factory,
+            failure_notify=notify, retry_delays=(0, 0.01, 0.02))
+        request = self._request()
+        try:
+            with patch.object(queue, '_native_verdict_prompt', return_value='block') as native:
+                queue.submit(request)
+                self.assertTrue(request.done.wait(3))
+                self.assertEqual(len(notify.call_args_list), 1)
+                native.assert_called_once()
+        finally:
+            queue.close()
+
+
 class DeadlineChoiceTests(unittest.TestCase):
     def test_ready_verdict_is_applied(self):
         request = _DecisionRequest('english_switch', 't', 'm', None)
@@ -295,6 +347,23 @@ class SetAiStateTests(unittest.TestCase):
         queue.set_ai_state(request, {'state': 'ready', 'verdict': 'allow', 'reason': ''})
         self.assertIsNone(request.ai)
         queue.close()
+
+
+
+
+# 测试环境静默化:submit 驱动的真实 worker 不得弹原生 MessageBox
+# (威胁窗失败路径现在会走重试+原生裁决兜底, 退化 str 会话三连失败会
+# 真的弹窗到桌面;这里统一 stub,显式注入 retry_delays 的用例不受影响)。
+_orig_queue_init = _ThreatPromptQueue.__init__
+
+
+def _quiet_queue_init(self, *args, **kwargs):
+    kwargs.setdefault("retry_delays", (0,))
+    _orig_queue_init(self, *args, **kwargs)
+    self._native_verdict_prompt = lambda request: "block"
+
+
+_ThreatPromptQueue.__init__ = _quiet_queue_init
 
 
 if __name__ == '__main__':

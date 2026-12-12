@@ -907,7 +907,7 @@ class _ThreatPromptQueue:
     """One UI worker per application; FIFO decisions never expire while queued."""
 
     def __init__(self, session_factory=None, capacity=256, policy_lookup=None, ai_starter=None,
-                 failure_notify=None, popup_hold=None):
+                 failure_notify=None, popup_hold=None, retry_delays=None):
         self.condition = threading.Condition()
         self.pending = deque()
         self.active = None
@@ -922,6 +922,9 @@ class _ThreatPromptQueue:
         # 裁决界面自身故障时的回执通道:队列会 fail-closed 判为拦截,
         # 若不通知用户,正常文件就被"看不见地"隔离了(静默拦截)
         self.failure_notify = failure_notify
+        # 威胁窗初始化的阶梯重试间隔(WebView2 Runtime 更新窗口期自愈);
+        # 测试注入小间隔
+        self.retry_delays = tuple(retry_delays) if retry_delays is not None else (0, 10, 45)
 
     def set_ai_state(self, request, state):
         """AI 分析线程回写建议状态;用户已裁决的事件不再更新。"""
@@ -1071,32 +1074,47 @@ class _ThreatPromptQueue:
                     time.sleep(2)
 
                 fallback_choice = "block"
-                with self.condition:
-                    self.session = self.session_factory(
-                        request.lang, request.title, request.message, request.timeout,
-                        lambda n: loc_dialog_text(request.lang, "countdown_auto_block").replace("{0}", str(n)),
-                        queue=self,
-                    )
-                    session = self.session
-                session.run()
-            except Exception:
-                log_exception("PYAS_Dialog._ThreatPromptQueue._run")
-                # 弹窗创建/运行失败时下面 finally 会按 fallback_choice 收尾:
-                # 必须让用户知道"有东西被拦了、原因是裁决界面不可用",
-                # 否则就是看不见的静默拦截。
-                try:
-                    if self.failure_notify:
-                        self.failure_notify(request.action, request.source, request.target, None)
-                except Exception:
-                    log_exception("PYAS_Dialog._ThreatPromptQueue._run.notify")
-                # WebView2 环境偶发初始化失败(2026-11-02 实测:某次自启实例三连
-                # 失败且新窗口重试无效,进程重启即愈)。降级 Win32 原生询问窗完成
-                # 裁决——它不依赖 WebView2,至少让用户看到拦了什么、亲手选择。
-                try:
-                    if not session.ready.is_set() and not request.done.is_set():
-                        fallback_choice = self._native_verdict_prompt(request)
-                except Exception:
-                    log_exception("PYAS_Dialog._ThreatPromptQueue._run.native")
+                session = None
+                # WebView2 Runtime 自动更新窗口期(实测 2026-12-11:更新中旧进程
+                # 创建新环境必失败 RPC_E_DISCONNECTED/没有注册类,数分钟内自愈)
+                # 威胁窗初始化按 0/10/45 秒阶梯重试;三连败才降级原生裁决,
+                # 避免把「运行时在换血」变成「弹窗不可用→静默自动处置」。
+                last_error = None
+                for delay in self.retry_delays:
+                    if delay:
+                        time.sleep(delay)
+                    try:
+                        with self.condition:
+                            self.session = self.session_factory(
+                                request.lang, request.title, request.message, request.timeout,
+                                lambda n: loc_dialog_text(request.lang, "countdown_auto_block").replace("{0}", str(n)),
+                                queue=self,
+                            )
+                            session = self.session
+                        session.run()
+                        last_error = None
+                        break
+                    except Exception as attempt_error:
+                        last_error = attempt_error
+                        session = None
+                        log_exception("PYAS_Dialog._ThreatPromptQueue._run")
+                if last_error is not None:
+                    # 弹窗创建/运行失败时下面 finally 会按 fallback_choice 收尾:
+                    # 必须让用户知道"有东西被拦了、原因是裁决界面不可用",
+                    # 否则就是看不见的静默拦截。
+                    try:
+                        if self.failure_notify:
+                            self.failure_notify(request.action, request.source, request.target, None)
+                    except Exception:
+                        log_exception("PYAS_Dialog._ThreatPromptQueue._run.notify")
+                    # WebView2 环境偶发初始化失败(2026-11-02 实测:某次自启实例三连
+                    # 失败且新窗口重试无效,进程重启即愈)。降级 Win32 原生询问窗完成
+                    # 裁决——它不依赖 WebView2,至少让用户看到拦了什么、亲手选择。
+                    try:
+                        if session is None and not request.done.is_set():
+                            fallback_choice = self._native_verdict_prompt(request)
+                    except Exception:
+                        log_exception("PYAS_Dialog._ThreatPromptQueue._run.native")
             finally:
                 # Window creation failures still resolve the current request.
                 self.complete(fallback_choice)
