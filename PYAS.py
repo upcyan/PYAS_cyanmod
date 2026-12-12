@@ -145,7 +145,6 @@ WEBVIEW_API_METHODS = (
     "remove_list_items",
     "remove_popup_rules",
     "remove_virus_result",
-    "report_false_positive",
     "report_ui_error",
     "reset_ai_token_usage",
     "reset_config",
@@ -2567,8 +2566,15 @@ def start_ui():
             background_color=window_background,
             hidden=hide_on_start,
         )
-        # 白名单暴露:取代 js_api= 的一次性全量交接(上游安全加固)
-        window.expose(*(getattr(js_api, name) for name in WEBVIEW_API_METHODS))
+        # 白名单暴露:取代 js_api= 的一次性全量交接(上游安全加固)。
+        # 名单与真实方法面漂移时只告警缺名,不让界面起不来(2026-12-12 教训:
+        # 静态名单混入弹窗窗口的方法,getattr 直接把启动砸了)。
+        _missing = [name for name in WEBVIEW_API_METHODS if not hasattr(js_api, name)]
+        if _missing:
+            logging.getLogger("PYAS.Startup").warning(
+                "WEBVIEW_API_METHODS has methods missing on the bridge: %s", _missing)
+        window.expose(*(getattr(js_api, name) for name in WEBVIEW_API_METHODS
+                        if hasattr(js_api, name)))
 
         if platform.system() == "Windows":
             window_hook = WindowHook(PYAS_WINDOW_TITLE, js_api)
