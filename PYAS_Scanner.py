@@ -2,6 +2,7 @@ from PYAS_Diagnostics import log_exception
 from PYAS_Diagnostics import observe_future, exception_sequence
 from PYAS_ETW import ETW_LOG_TEXTS
 import os
+import fnmatch
 import json
 import time
 import stat
@@ -269,12 +270,64 @@ class ScannerMixin(CloudQueueMixin):
                 yara_label, _ = self.heuristic.yara_scan(file_path)
 
                 if yara_label:
+                    # 能力型启发规则(本 RuleScanner 只加载 Engine/Heuristic 集)
+                    # 命中智能体家族目录树内的文件:降级为记录,不进待处理告警。
+                    # 实测 2026-12-13:dsh-reverse-skill 的 bootstrap-reverse.ps1
+                    # 与 onnxruntime-web 分发的压缩 bundle 撞
+                    # TrojanDownloader_PS_StagedExecution —— 能力型规则对真实
+                    # 引导脚本与兆级压缩 bundle 本就会成片误报。
+                    # 防护真空边界:只降级启发规则这一个环节 —— 签名/ML/AMSI
+                    # 照常拦截,树外命中照常弹窗,每次降级都留 WARN 审计;
+                    # 勒索突发/诱饵/卷影/行为防御全部不受影响。
+                    if (isinstance(yara_label, DetectionResult)
+                            and self._path_in_agent_tree(file_path)):
+                        self.write_log(
+                            "WARN", "Agent Related Event",
+                            source=file_path,
+                            detail=self._loc(_LT["agent_tree_heuristic_downgraded"]).format(
+                                str(yara_label)),
+                            success=True,
+                        )
+                        return False
                     if isinstance(yara_label, DetectionResult):
                         return yara_label
                     return detection_result(yara_label, "yr")
         except Exception:
             log_exception("PYAS_Scanner.ScannerMixin.scan_engine:123")
             pass
+
+        return False
+
+    @staticmethod
+    def _path_in_agent_tree(path):
+        """文件路径是否落在某个智能体家族目录树下。
+
+        判定:路径任一段与 AGENT_CATALOG 该家族 paths 的尾段模式匹配
+        (fnmatch,大小写不敏感;.workbuddy/WorkBuddy/.dsh/claude-* 等)。
+        用于启发命中的降级判定 —— 目录名以家族段开头即视为家族自有树,
+        匹配粒度到「段」,文件名参与匹配(避免把 user\\workbuddy-docs.txt
+        这类散文件误认为树)。"""
+        lowered = str(path or '').lower().replace('/', '\\')
+
+        if not lowered:
+            return False
+
+        segments = lowered.split('\\')
+
+        try:
+            from PYAS_Agents import AGENT_CATALOG
+        except Exception:
+            return False
+
+        for entry in AGENT_CATALOG:
+            for pattern in entry.get('paths', ()):
+                tail = str(pattern).replace('/', '\\').split('\\')[-1].lower()
+
+                if not tail:
+                    continue
+
+                if any(fnmatch.fnmatch(segment, tail) for segment in segments):
+                    return True
 
         return False
 

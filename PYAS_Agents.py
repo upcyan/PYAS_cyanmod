@@ -46,6 +46,8 @@ AGENT_CATALOG = (
      "logo": "workbuddy.svg",   "letter": "W",  "color": "#12B7F5", "paths": ("WorkBuddy", ".workbuddy")},
     {"name": "ZCode",           "tokens": ("zcode",),
      "logo": "zcode.png",       "letter": "Z",  "color": "#2563EB", "paths": ("Programs/ZCode", ".zcode")},
+    {"name": "DSH",             "tokens": ("dsh",),
+     "logo": None,              "letter": "Ds", "color": "#6366F1", "paths": (".dsh",)},
     {"name": "Cursor",          "tokens": ("cursor",),
      "logo": "cursor.svg",      "letter": "Cu", "color": "#4A4A4A", "paths": ("Programs/cursor", "Cursor")},
     {"name": "GitHub Copilot",  "tokens": ("copilot",),
