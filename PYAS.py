@@ -97,7 +97,8 @@ from PYAS_Tools import (
 
 PYAS_WINDOW_TITLE = "PYAS Security Cyanmod"
 WEBVIEW_API_METHODS = (
-    "add_popup_rule",
+    "add_popup_rule",    "begin_window_resize",
+
     "capture_popup_window",
     "check_notification_permission",
     "check_update",
@@ -147,7 +148,8 @@ WEBVIEW_API_METHODS = (
     "remove_virus_result",
     "report_ui_error",
     "reset_ai_token_usage",
-    "reset_config",
+    "reset_config",    "resize_debug",
+
     "resolve_ai_rule_draft",
     "restore_shadow_file",
     "rollback_ransomware_pid",
@@ -157,7 +159,8 @@ WEBVIEW_API_METHODS = (
     "scan_system_junk",
     "scan_system_repair",
     "select_files",
-    "select_folder",
+    "select_folder",    "set_window_rect",
+
     "show_alert",
     "show_confirm",
     "solve_scan",
@@ -167,7 +170,8 @@ WEBVIEW_API_METHODS = (
     "test_ai_connection",
     "toggle_maximize",
     "trigger_scan",
-    "update_config",
+    "update_config",    "window_rect",
+
 )
 
 WM_COPYDATA = 0x004A

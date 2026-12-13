@@ -37,7 +37,7 @@ class AutostartLauncherTests(unittest.TestCase):
 
 
 
-    def test_task_acl_grants_only_target_user_read_execute_and_preserves_other_rules(self):
+    def test_task_acl_verification_accepts_scheduler_read_grant_and_upgrades_user_ace(self):
         app = self.app()
         sid = app._get_autostart_user_sid()
         script = app._autostart_task_script(True, sid)
@@ -62,9 +62,13 @@ class AutostartLauncherTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         state = json.loads(result.stdout)
-        self.assertIs(state["before"], False)
+        # 调度器只给用户 ACE 留读权(FR):校验必须按 FR 判定为通过 ——
+        # 这正是 2026-12-13 每次启动「task verification failed」的回归锁
+        self.assertIs(state["before"], True)
         self.assertIs(state["after"], True)
-        self.assertEqual(state["mask"], 0x1200A9)
+        # 升级后用户应有 0x1200a9(尽力授予的写位)与原有 FR 两个 ACE
+        masks = sorted(state["mask"] if isinstance(state["mask"], list) else [state["mask"]])
+        self.assertEqual(masks, [0x120089, 0x1200A9])
         self.assertIn(other_sid, state["sddl"])
         self.assertIn("(A;ID;FA;;;SY)", state["sddl"])
         self.assertIn("(A;ID;FA;;;BA)", state["sddl"])
