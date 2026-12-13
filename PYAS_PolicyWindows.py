@@ -106,7 +106,12 @@ def _dacl_grants_untrusted_write(dacl, container, details, trusted_sids=INSTALLE
             continue
         if kind in (1, 6, 10, 12):  # Deny ACEs cannot grant access.
             continue
-        if kind != 0:
+        if kind not in (0, 9, 11):
+            # 0=allow;9/11=allow-callback(带 WIN://SYSAPPID 条件的回调型允许,
+            # Win11 的 MSIX 菜单包注册会把这种条目写进安装目录,实测
+            # 2026-12-13:整条被当成未知类型 fail-closed,授权流程被卡死)。
+            # 回调条件本工具无法评估,按掩码做保守扫描 —— 回调授予的写位
+            # 照样计入不可信判定,防护不缩水;其余未知类型保持 fail-closed。
             details.update(reason='unsupported effective ACL entry', stage='dacl', ace_type=kind)
             return None
         if ace_size < 16 or 16 + 4 * ctypes.c_ubyte.from_address(ace.value + 9).value > ace_size:
