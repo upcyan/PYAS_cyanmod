@@ -106,26 +106,11 @@ class WindowsParserTests(unittest.TestCase):
         self.assertIn("[Console]::Error.WriteLine('policy replace failed '+$failed)", text)
         self.assertIn('[IO.File]::Delete($temporary)', text)
 
-    def test_commit_failure_surfaces_the_broker_win32_code(self):
-        """退出码只说「替换失败」,真正的 Win32 码在 broker 的 stderr 里(helper 日志)。
-
-        共享冲突(0x80070020)和权限问题(0x80070005)要能分开,否则线上只能猜。
-        """
-        item = object.__new__(windows.WindowsPolicyLease)
-        item.path = os.path.join('/test', 'PolicyRequests', 'a' * 32 + '.request')
-        log = ('exit=49 phase=while waiting for the policy broker seconds=1.8 '
-               'stderr: policy replace failed win32=0x80070020 hresult=0x80131501 attempt=8')
-        with patch.object(windows, 'read_helper_log', return_value=log):
-            message = item._denied(49, 'during policy commit')
+    def test_commit_failure_surfaces_the_numeric_broker_win32_code(self):
+        message = windows.helper_failure(0x30020, 'during policy commit')
         self.assertIn('atomic policy replacement failed', message)
         self.assertIn('(win32=0x80070020)', message)
-
-    def test_commit_failure_without_diagnostic_stays_short(self):
-        item = object.__new__(windows.WindowsPolicyLease)
-        item.path = os.path.join('/test', 'PolicyRequests', 'a' * 32 + '.request')
-        with patch.object(windows, 'read_helper_log', return_value='exit=49 phase=x'):
-            message = item._denied(49, 'during policy commit')
-        self.assertNotIn('win32=', message)
+        self.assertNotIn('win32=', windows.helper_failure(49, 'during policy commit'))
 
 class HelperFailureTests(unittest.TestCase):
     def test_helper_preserves_verification_and_broker_launch_stages(self):
@@ -146,9 +131,9 @@ class HelperFailureTests(unittest.TestCase):
         with patch.object(windows.os, 'name', 'nt'), \
              patch.object(windows.sys, 'frozen', True, create=True), \
              patch.object(native, 'verify_request_owner', side_effect=error), \
-             patch.object(windows, 'write_helper_log') as record:
+             patch('builtins.open') as record:
             self.assertEqual(windows.helper_main(['request', 'a' * 64]), 0x10005)
-            self.assertEqual(record.call_count, 1)  # the finally-block log covers every failure path
+            record.assert_not_called()
         self.assertIn('WinError 5', windows.helper_failure(0x10005, 'before readiness'))
 
     def test_policy_denied_reasons_map_to_fixed_exit_codes(self):
@@ -167,8 +152,9 @@ class HelperFailureTests(unittest.TestCase):
                  patch.object(windows.os, 'name', 'nt'), \
                  patch.object(windows.sys, 'frozen', True, create=True), \
                  patch.object(native, 'verify_request_owner', side_effect=PolicyDenied(message)), \
-                 patch.object(windows, 'write_helper_log'):
+                 patch('builtins.open') as record:
                 self.assertEqual(windows.helper_main(['request', 'a' * 64]), expected, message)
+                record.assert_not_called()
 
     def test_helper_preserves_broker_exit_stage_and_releases_pinned_handles(self):
         process = Mock()
@@ -183,6 +169,19 @@ class HelperFailureTests(unittest.TestCase):
              patch.object(windows, '_close') as close:
             self.assertEqual(windows.helper_main(['request', 'a' * 64]), 45)
             self.assertEqual([c.args[0] for c in close.call_args_list], [456, 123])
+
+    def test_helper_never_writes_request_derived_diagnostics(self):
+        process = Mock(returncode=49)
+        process.communicate.return_value = (None, b'policy replace failed win32=0x80070020 test output')
+        with (patch.object(windows.os, 'name', 'nt'),
+              patch.object(windows.sys, 'frozen', True, create=True),
+              patch.object(native, 'verify_request_owner', return_value=[]),
+              patch.object(windows, '_run_broker', return_value=process),
+              patch('builtins.open') as opened):
+            request = os.path.join('PolicyRequests', 'a' * 32 + '.request')
+            self.assertEqual(windows.helper_main([request, 'b' * 64]), 0x30020)
+            opened.assert_not_called()
+
     @unittest.skipUnless(os.name == 'nt', 'requires Windows ctypes')
 
     def test_elevation_routes_through_the_static_launcher(self):

@@ -55,14 +55,49 @@ class AceSemanticsTests(unittest.TestCase):
         self.assertEqual(windows.ACE_OBJECT_INHERIT, 0x01)
         self.assertEqual(windows.ACE_CONTAINER_INHERIT, 0x02)
 
-    def test_broad_principals_are_untrusted(self):
-        for sid in ('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-3-0'):
-            self.assertIn(sid, windows.UNTRUSTED_SIDS)
+    def test_acl_checks_effective_grants_against_trusted_writers(self):
+        import ctypes
+        import struct
+        from types import SimpleNamespace
+        from unittest.mock import Mock
 
-    def test_administrators_and_trusted_installer_may_own(self):
-        self.assertEqual(windows.ADMIN_SIDS, {'S-1-5-18', 'S-1-5-32-544'})
-        self.assertIn(windows.TRUSTED_INSTALLER, windows.SYSTEM_OWNER_SIDS)
-        self.assertNotIn(windows.TRUSTED_INSTALLER, windows.UNTRUSTED_SIDS)
+        for sid, kind, flags, mask, expected in (
+            (windows.TRUSTED_INSTALLER, 0, 0, 2, False),
+            ('S-1-5-21-11-22-33-1234', 0, 0, 0x10000, True),
+            ('S-1-5-32-545', 0, 0, 0x1200A9, False),
+            ('S-1-3-0', 0, 0x0B, 0x10000000, False),
+            ('', 0, 0, 2, True),
+            ('', 9, 0, 2, None),
+        ):
+            with self.subTest(sid=sid, kind=kind, flags=flags, mask=mask):
+                entry = ctypes.create_string_buffer(struct.pack('<BBHI', kind, flags, 20, mask)
+                                                    + b'\x01\x01' + bytes(10))
+                def count(_acl, output, _size, _kind):
+                    output._obj.count = 1
+                    return True
+                def get_ace(_acl, _index, output):
+                    output._obj.value = ctypes.addressof(entry)
+                    return True
+                def convert(_sid, output):
+                    output._obj.value = sid
+                    return bool(sid)
+                api = SimpleNamespace(GetAclInformation=Mock(side_effect=count),
+                                      GetAce=Mock(side_effect=get_ace),
+                                      ConvertSidToStringSidW=Mock(side_effect=convert))
+                with (patch.object(windows.ctypes, 'WinDLL', return_value=api, create=True),
+                      patch.object(windows, '_kernel', return_value=SimpleNamespace(LocalFree=Mock()))):
+                    self.assertIs(windows._dacl_grants_untrusted_write(1, True, {}), expected)
+
+    def test_installation_checks_program_files_and_each_descendant(self):
+        base = os.path.abspath('Program Files')
+        directory = os.path.join(base, 'PYAS')
+        image = os.path.join(directory, 'PYAS.exe')
+        with (patch('PYAS_DataPaths.known_folder', return_value=base),
+              patch.object(windows.sys, 'executable', image),
+              patch.object(windows, 'secure_path', return_value=True) as secure):
+            self.assertIsNone(windows.installation_trust_issue())
+        self.assertEqual([call.args[0] for call in secure.call_args_list],
+                         [os.path.normcase(path) for path in (image, directory, base)])
 
     def test_every_rejection_path_records_a_stage(self):
         details = {}
