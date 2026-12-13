@@ -67,7 +67,15 @@ class AceSemanticsTests(unittest.TestCase):
             ('S-1-5-32-545', 0, 0, 0x1200A9, False),
             ('S-1-3-0', 0, 0x0B, 0x10000000, False),
             ('', 0, 0, 2, True),
-            ('', 9, 0, 2, None),
+            # 回调型允许(9):按掩码保守扫描 —— 写位照样拒绝,读+执行放行。
+            # 实测 2026-12-13:Win11 的 MSIX 菜单包会在安装目录写入
+            # Users+0x1200A9 的回调条目,此前整条被当成未知类型拒绝,
+            # 授权流程被卡死(首启无法弹 UAC,溯源/行为防御起不来)。
+            ('S-1-5-32-545', 9, 0, 0x1200A9, False),
+            ('S-1-5-32-545', 9, 0, 0x40000, True),
+            ('', 9, 0, 2, True),
+            # 真正未知的类型仍 fail-closed
+            ('S-1-5-32-544', 13, 0, 2, None),
         ):
             with self.subTest(sid=sid, kind=kind, flags=flags, mask=mask):
                 entry = ctypes.create_string_buffer(struct.pack('<BBHI', kind, flags, 20, mask)
