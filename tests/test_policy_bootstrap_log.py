@@ -139,14 +139,14 @@ class HelperFailureAttributionTests(unittest.TestCase):
         self.assertIn('frozen helper failed before Python initialization', message)
 
     def test_diagnostic_reads_the_tail_of_a_real_file(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             path = os.path.join(directory, 'policy-helper-bootstrap.log')
             Path(path).write_text(SAMPLE, encoding='utf-8')
             with patch.object(windows, 'bootstrap_log_path', return_value=path):
                 self.assertIn('could not be found', windows.bootstrap_diagnostic())
 
     def test_truncated_tail_still_parses(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             path = os.path.join(directory, 'policy-helper-bootstrap.log')
             Path(path).write_text(SAMPLE, encoding='utf-8')
             with patch.object(windows, 'bootstrap_log_path', return_value=path):
