@@ -124,6 +124,11 @@ def _writable_report_path(fallback):
     # 「换个名字再试」,最多重试 TMP_MAX(约 23 万)次,未提权启动就卡在日志探测上
     # (实测 CPU 空转数分钟、界面永不出现)。这里只做一次独占创建,权限不足立刻
     # 抛 OSError,交给上层回落到用户目录。
+    if fallback:
+        # 全新机器可能还没有用户数据目录:先建目录,否则探测的独占创建会因
+        # 父目录不存在直接抛 Errno 2(实测 2026-12-13 CI 全新 runner 复现;
+        # 本分支 a0a26cb 的 makedirs 在与上游重构自动合并时丢失,本次恢复)。
+        os.makedirs(os.path.dirname(path), exist_ok=True)
     probe = os.path.join(
         os.path.dirname(path), f".pyas-log-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     )
