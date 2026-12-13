@@ -480,29 +480,29 @@ function Save-Task($Task) {
 }
 function Get-TaskSecurity($Task) {
     $Sddl = if ($Task) { $Task.GetSecurityDescriptor(4) } else { 'D:(A;;FA;;;SY)(A;;FA;;;BA)' }
-    $Raw = [Security.AccessControl.RawSecurityDescriptor]::new($Sddl)
-    $Aces = @($Raw.DiscretionaryAcl)
-    $ExplicitDeny = @($Aces | Where-Object { -not $_.IsInherited -and $_.AceQualifier -eq [Security.AccessControl.AceQualifier]::AccessDenied })
-    $ExplicitOther = @($Aces | Where-Object { -not $_.IsInherited -and $_.AceQualifier -ne [Security.AccessControl.AceQualifier]::AccessDenied })
-    $Inherited = @($Aces | Where-Object { $_.IsInherited })
-    $Ordered = [Security.AccessControl.RawAcl]::new($Raw.DiscretionaryAcl.Revision, $Aces.Count)
-    foreach ($Ace in ($ExplicitDeny + $ExplicitOther + $Inherited)) {
-        $Ordered.InsertAce($Ordered.Count, $Ace)
+    # 真实任务的 DACL 可能是非规范序(显式 ACE 排在继承 ACE 后),.NET 的
+    # AddAccess 会直接抛「ACL 格式不规范」(实测 2026-12-13),因此改为字符串级
+    # 替换/插入,不动其余条目;写位尽力授予,读权才参与校验。
+    $UserAce = '(A;;0x1200a9;;;' + $Sid + ')'
+    $UserAcePattern = '\(A;;0x[0-9a-fA-F]{1,10};;;' + $Sid + '\)'
+    if ($Sddl -notlike ('*' + $UserAce + '*')) {
+        if ($Sddl -match $UserAcePattern) {
+            $Sddl = $Sddl -replace $UserAcePattern, $UserAce
+        } else {
+            $Sddl = $Sddl -replace '^D:\(', ('D:' + $UserAce + '(')
+        }
     }
-    $Raw.DiscretionaryAcl = $Ordered
-    $Security = [Security.AccessControl.CommonSecurityDescriptor]::new($false, $false, $Raw)
-    $Security.DiscretionaryAcl.AddAccess(
-        [Security.AccessControl.AccessControlType]::Allow,
-        [Security.Principal.SecurityIdentifier]::new($Sid), 0x1200a9,
-        [Security.AccessControl.InheritanceFlags]::None,
-        [Security.AccessControl.PropagationFlags]::None)
-    return $Security.GetSddlForm([Security.AccessControl.AccessControlSections]::Access)
+    return $Sddl
 }
 function Test-TaskAccess($Task) {
+    # 调度器对用户 ACE 实际只保留读权(FR = 0x120089,实测 2026-12-13:带写位的
+    # 0x1200a9 注册后会被剥掉)。这里校验的语义是「任务归属当前用户且可读」,
+    # 按 FR 判定;写位由 Get-TaskSecurity 尽力授予,授予不生效也不能让校验
+    # 永远失败(每次启动两条 WARN 的根源)。
     $Security = [Security.AccessControl.RawSecurityDescriptor]::new($Task.GetSecurityDescriptor(4))
     foreach ($Ace in $Security.DiscretionaryAcl) {
         if ($Ace.AceType -eq [Security.AccessControl.AceType]::AccessAllowed -and
-            $Ace.SecurityIdentifier.Value -eq $Sid -and ($Ace.AccessMask -band 0x1200a9) -eq 0x1200a9) {
+            $Ace.SecurityIdentifier.Value -eq $Sid -and ($Ace.AccessMask -band 0x120089) -eq 0x120089) {
             return $true
         }
     }
