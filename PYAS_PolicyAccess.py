@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import threading
+import time
 from PYAS_Policy import (POLICY_KEYS, USER_KEYS, PolicyDenied, bounded_json, policy_values,
                          white_list_identity)
 
@@ -110,6 +111,19 @@ class PolicyAccessMixin:
             try: return callback()
             finally: store.local.user_only = previous_user_only
         try:
+            # 说明必须走在 UAC 之前(实测 2026-12-13 用户反馈步骤颠倒:授权
+            # 窗口先弹,「需要管理员权限」的说明事后才到)。带 relaunch_pid
+            # 即代表本次会经提权助手触发 UAC —— 先发说明通知并留出托盘渲染
+            # 时间,再发起提权。已有租约/无 relaunch_pid 的路径不弹 UAC,不发。
+            if relaunch_pid and not getattr(self, 'closing', False):
+                from PYAS_ETW import ETW_LOG_TEXTS
+
+                self.dispatch_notification(
+                    self._loc(ETW_LOG_TEXTS["relaunch_toast_title"]),
+                    self._loc(ETW_LOG_TEXTS["relaunch_pre_uac_body"]),
+                )
+                # UAC 走安全桌面,通知需要先完成渲染;短暂让路一次
+                time.sleep(1.2)
             lease = store.begin(scope, operation, initialize, relaunch_pid)
         except (PolicyDenied, OSError, ValueError) as error:
             self._policy_notice(str(error))

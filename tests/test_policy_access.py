@@ -19,6 +19,8 @@ class Owner(PolicyAccessMixin, ConfigMixin):
         self.pyas_default = {'version':'test', 'language':'english_switch', 'theme':'system_switch',
             'first_launch':False, 'process_switch':True, 'white_list':[], 'ai_api_key':''}
         self.write_log = Mock(); self.tray_icon = None; self._window = None
+        # 说明前置(2026-12-13):提权授权前先发托盘通知;桩上只记录不发
+        self.dispatch_notification = Mock()
         self.path_rules = 'not-a-directory'
         self.autostart_mode = 'disabled'
         self.effects = []
