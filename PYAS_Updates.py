@@ -296,7 +296,10 @@ class UpdateDownloadManager:
         raise ValueError('Update checksum unavailable') from error
 
     def _prune_orphan_parts(self, name):
-        """清掉同安装包名下过期的孤儿 .part(崩溃残留;本任务自己的 .part 不在此列)。"""
+        """清掉同安装包名下过期的孤儿 .part(崩溃残留;本任务自己的 .part 不在此列)。
+
+        过期残留会被实时防护短暂握住(刚落盘就被扫描),unlink 要退避重试
+        才删得掉(实测 2026-12-13);握住期间静默跳过,下一轮下载再清。"""
         try:
             deadline = time.time() - PART_MAX_AGE
             prefix = name + '.'
@@ -305,10 +308,21 @@ class UpdateDownloadManager:
                     continue
                 path = os.path.join(self.directory, entry)
                 try:
-                    if os.path.getmtime(path) < deadline:
-                        os.unlink(path)
+                    if os.path.getmtime(path) >= deadline:
+                        continue
                 except OSError:
-                    pass
+                    continue
+                for attempt in range(8):
+                    try:
+                        os.unlink(path)
+                        break
+                    except FileNotFoundError:
+                        break
+                    except OSError:
+                        if attempt == 7:
+                            pass  # 仍被握住:留给下一轮下载的 prune 再清
+                        else:
+                            time.sleep(min(0.15 * (attempt + 1), 1.0))
         except OSError:
             pass
 
@@ -417,7 +431,19 @@ class UpdateDownloadManager:
                 if expected != 'sha256:' + actual:
                     raise ValueError('Update checksum mismatch (' + source + ')')
             self._publish(job, 'verifying', received=received, total=total, percent=100)
-            os.replace(part, target)
+            # 原子改名也会撞实时防护的短暂持有(实测 2026-12-13:杀软/索引器
+            # 刚打开写完的 .part,os.replace 抛 WinError 32,整个下载被判
+            # failed——校验明明已通过)。杀软扫描大安装包能持续数秒,退避
+            # 拉长到约 8 秒;与下面的落盘复核、finally 里的临时文件清理同一
+            # 策略:重试耗尽才按失败关闭。
+            for _replace_attempt in range(10):
+                try:
+                    os.replace(part, target)
+                    break
+                except OSError:
+                    if _replace_attempt == 9:
+                        raise
+                    time.sleep(min(0.2 * (_replace_attempt + 1), 1.0))
             # 落盘后复核:杀软/索引器可能刚打开这个新文件,读到的内容会短暂不一致,
             # 给它几次机会;三次都对不上就按「被替换」处理(失败关闭)。
             verified = None
@@ -490,15 +516,29 @@ class UpdateDownloadManager:
                 packet = self._packet_locked(job, 'installer_finished', exit_code=exit_code)
             self._emit(packet)
         try:
-            with locked_read(verified['path']) as stream:
-                current = os.fstat(stream.fileno())
-                if ((current.st_dev, current.st_ino, current.st_size) !=
-                        (verified['device'], verified['inode'], verified['size'])
-                        or sha256_stream(stream) != digest):
-                    raise ValueError('Installer changed after download')
-                accepted = self.launcher(verified['path'], digest, on_exit=finished)
-                if not accepted:
-                    raise OSError('Installer launch was rejected')
+            # locked_read 会撞实时防护对刚写文件的短暂持有(实测 2026-12-13:
+            # 测试覆写目标文件后立即复核,WinError 32 顶掉本该报告的
+            # 「安装包被替换」错误;真实场景同型)。共享冲突按退避重试,
+            # 重试耗尽后的内容不符才按「被替换」处理。启动器必须保持在读
+            # 锁内:复核通过到真正执行之间,安装包不能有被替换的窗口
+            # (PermissionError 只会发生在打开文件时,此时启动器必然未执行,
+            # 整块重试是安全的)。
+            for _read_attempt in range(8):
+                try:
+                    with locked_read(verified['path']) as stream:
+                        current = os.fstat(stream.fileno())
+                        if ((current.st_dev, current.st_ino, current.st_size) !=
+                                (verified['device'], verified['inode'], verified['size'])
+                                or sha256_stream(stream) != digest):
+                            raise ValueError('Installer changed after download')
+                        accepted = self.launcher(verified['path'], digest, on_exit=finished)
+                        if not accepted:
+                            raise OSError('Installer launch was rejected')
+                    break
+                except PermissionError:
+                    if _read_attempt == 7:
+                        raise
+                    time.sleep(min(0.2 * (_read_attempt + 1), 1.0))
             return True
         except InstallLaunchUncertain as error:
             # Never retry automatically when the shell may already have started it.

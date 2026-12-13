@@ -129,7 +129,17 @@ class UpdateResumeTests(unittest.TestCase):
         def fetch_side_effect(*args, **kwargs):
             if self.fetch.call_count == 1:
                 return first
-            self.job_part().unlink(missing_ok=True)
+            # 模拟「外部把 .part 清掉」。刚落盘的文件会被实时防护短暂握住
+            # (实测 2026-12-13),unlink 要退避重试才删得掉;删不掉的话
+            # 断点续传会拼出超长内容,偏离本用例要验证的整包重写路径。
+            for attempt in range(10):
+                try:
+                    self.job_part().unlink(missing_ok=True)
+                    break
+                except PermissionError:
+                    if attempt == 9:
+                        raise
+                    time.sleep(min(0.2 * (attempt + 1), 1.0))
             return second
         self.fetch.side_effect = fetch_side_effect
         state = self.run_download()
