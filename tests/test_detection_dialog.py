@@ -33,7 +33,7 @@ class App(DialogMixin):
 
 class DialogEvidenceTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.temp.cleanup)
         self.file = Path(self.temp.name) / "fixture.exe"
         self.file.write_bytes(b"benign unit fixture")

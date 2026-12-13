@@ -24,7 +24,7 @@ class Owner(AlertPolicyMixin):
 
 class AlertPolicyTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
+        self.directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.directory.cleanup)
         self.path = Path(self.directory.name) / 'sample.bin'
         self.path.write_bytes(b'ordinary test fixture')

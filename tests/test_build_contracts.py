@@ -25,7 +25,7 @@ class BuildContractTests(unittest.TestCase):
         某些双字节字符尾字节是 0x7D('}'),会把 { } 注释提前闭合 -> Invalid section tag。"""
         from pathlib import Path
         import tempfile
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
             target = Path(temp) / 'X.iss'
             target.write_bytes(b'\xef\xbb\xbf#define AppVersion "1.0"\r\n[Setup]\r\n')
             original = build.ISS_FILE

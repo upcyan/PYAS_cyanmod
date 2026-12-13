@@ -85,7 +85,7 @@ class CanaryTests(unittest.TestCase):
 
         import PYAS_Canary
 
-        with tempfile.TemporaryDirectory() as base:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as base:
             legacy = os.path.join(base, "财务报表_2026.docx")
 
             with open(legacy, "wb") as handle:

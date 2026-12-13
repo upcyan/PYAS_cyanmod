@@ -56,7 +56,7 @@ def streaming_response(payload, cut_after=None, headers=None):
 
 class UpdateResumeTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.temp.cleanup)
         self.payload = b'PYAS fixture payload 0123456789'
         self.fetch, self.emit, self.log = Mock(), Mock(), Mock()

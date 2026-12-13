@@ -24,7 +24,7 @@ from unittest.mock import Mock  # noqa: E402  (Owner 上方需要,保持导入�
 
 class SuppressionTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
+        self.directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.directory.cleanup)
         self.path = Path(self.directory.name) / 'sample.bin'
         self.path.write_bytes(b'ordinary test fixture')

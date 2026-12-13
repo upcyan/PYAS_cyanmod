@@ -29,7 +29,7 @@ class MenuShutdownTests(unittest.TestCase):
         process.wait(timeout=5)
 
     def test_installer_stops_only_exact_directory_and_can_repeat(self):
-        with tempfile.TemporaryDirectory() as target, tempfile.TemporaryDirectory() as other:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as target, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as other:
             selected = self.start_helper(target)
             unrelated = self.start_helper(other)
             command = [str(POWERSHELL), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
@@ -42,7 +42,7 @@ class MenuShutdownTests(unittest.TestCase):
             self.cleanup_helper(unrelated)
 
     def test_idle_helper_exits_with_registered_factory(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             helper = self.start_helper(directory)
             self.assertEqual(helper.wait(timeout=70), 0)
 

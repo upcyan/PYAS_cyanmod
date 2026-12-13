@@ -9,7 +9,7 @@ import build_launcher
 
 class LauncherBuildTests(unittest.TestCase):
     def test_smoke_checks_clean_and_removed_parent_directories(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             launcher=Path(directory)/'PYAS_Launcher.exe'
             (Path(directory)/'PYAS.exe').write_bytes(b'fixture')
             process=Mock(returncode=0);process.communicate.return_value=(b'',b'')
@@ -25,7 +25,7 @@ class LauncherBuildTests(unittest.TestCase):
             for call in popen.call_args_list:
                 self.assertEqual(call.args[0],[str(launcher),'--pyas-bootstrap-probe'])
     def test_failed_or_timed_out_probe_stops_build_and_releases_process(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             launcher=Path(directory)/'PYAS_Launcher.exe';(Path(directory)/'PYAS.exe').write_bytes(b'fixture')
             process=Mock(returncode=1);process.communicate.return_value=(b'',b'')
             with patch.object(build_launcher,'pyas_running',return_value=False), \

@@ -13,7 +13,7 @@ from PYAS_FileTrust import locked_read
 
 class InstallerLifecycleTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
+        self.directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.directory.cleanup)
         self.file = Path(self.directory.name) / 'fixture installer.exe'
         self.file.write_bytes(b'fixture')
@@ -105,7 +105,7 @@ class InstallerLifecycleTests(unittest.TestCase):
 class WindowsFileSharingTests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', 'requires real Windows FILE_SHARE_READ semantics')
     def test_real_windows_guard_denies_writer_and_replacement(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             file = Path(directory) / 'fixture.bin'
             replacement = Path(directory) / 'other.bin'
             file.write_bytes(b'original'); replacement.write_bytes(b'changed')

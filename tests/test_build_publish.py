@@ -20,7 +20,7 @@ _spec.loader.exec_module(build)
 
 class BuildPublishContractTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.temp.cleanup)
         self.payload = b'PYAS Setup fixture payload for publish contract'
         self.asset = Path(self.temp.name) / 'PYAS_Setup_v9.9.9-1.exe'

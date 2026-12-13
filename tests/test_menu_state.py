@@ -25,7 +25,7 @@ class MenuStateTests(unittest.TestCase):
         # Native calls are mocked; provide only the missing SDK constant on Linux.
         sdk = patch.object(subprocess, 'CREATE_NO_WINDOW', 0, create=True)
         sdk.start(); self.addCleanup(sdk.stop)
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         menu = self.root / 'Menu'

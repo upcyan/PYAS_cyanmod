@@ -342,7 +342,7 @@ class WebviewStartupTests(unittest.TestCase):
                 thread.join(3)
 
     def test_profile_read_write_probe_and_fallback(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             blocked = Path(directory) / "blocked"
             blocked.write_bytes(b"file")
             fallback = Path(directory) / "PYAS/WebView2"
@@ -461,7 +461,7 @@ class WindowsTrustBoundaryTests(unittest.TestCase):
             self.assertEqual(startup.select_webview_profile("default"), "default")
 
     def test_legacy_state_stays_in_place_without_importing_another_directory(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             root = Path(directory)
             original = root / "PYAS"
             original.mkdir()

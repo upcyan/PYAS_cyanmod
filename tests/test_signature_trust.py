@@ -80,7 +80,7 @@ class SignatureTrustTests(unittest.TestCase):
     def test_cached_signer_is_bound_to_current_bytes(self):
         class Owner(AlertPolicyMixin): pass
         owner = Owner()
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             file = Path(directory) / "file.exe"
             file.write_bytes(b"first")
             digest = hashlib.sha256(b"first").hexdigest()

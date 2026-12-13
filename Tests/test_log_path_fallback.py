@@ -28,7 +28,7 @@ class ReportLogPathTests(unittest.TestCase):
         self.assertEqual(leftovers, [], "试探文件必须删除")
 
     def test_unwritable_directory_fails_once_instead_of_spinning(self):
-        with tempfile.TemporaryDirectory() as workspace:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as workspace:
             # 用一个必然创建失败的目录名模拟「受保护目录」:只允许一次尝试,
             # 失败立刻抛 OSError,由 report_log_path 走回落。
             missing = os.path.join(workspace, "absent", "Report.json")

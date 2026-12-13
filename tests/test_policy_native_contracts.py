@@ -80,7 +80,7 @@ class WindowsParserTests(unittest.TestCase):
         import tempfile
         directory,env=windows._environment()
         script=base64.b64decode(windows._script('C:/Users/test/request','0'*64)).decode('utf-16-le')
-        with tempfile.TemporaryDirectory() as workspace:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as workspace:
             path=os.path.join(workspace,'parse.ps1')
             with open(path,'w',encoding='utf-8-sig') as stream: stream.write(script)
             parser=("$t=$null;$e=$null;"

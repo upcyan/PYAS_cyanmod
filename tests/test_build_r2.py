@@ -98,7 +98,7 @@ class R2ChannelPriorityTests(unittest.TestCase):
 
     def setUp(self):
         register_session_r2_base(R2_BASE)
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.temp.cleanup)
         self.payload = b'PYAS r2 fixture payload 0123456789'
         self.fetch, self.emit, self.log = Mock(), Mock(), Mock()

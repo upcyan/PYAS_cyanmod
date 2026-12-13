@@ -113,7 +113,7 @@ class SnapshotManagerTests(unittest.TestCase):
         )
 
     def test_create_returns_device_and_replaces_old(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             runner = FakeVssRunner()
             manager = self.make(tmp, runner=runner, cooldown_seconds=60.0, history_keep=2)
 
@@ -144,7 +144,7 @@ class SnapshotManagerTests(unittest.TestCase):
             self.assertEqual(manager.device_for("c:"), fourth)
 
     def test_failure_enters_cooldown_and_stays_silent(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             runner = FakeVssRunner(fail=True)
             manager = self.make(tmp, runner=runner, cooldown_seconds=60.0)
 
@@ -154,7 +154,7 @@ class SnapshotManagerTests(unittest.TestCase):
             self.assertEqual(len(runner.calls), 2)
 
     def test_failure_sets_last_error(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             runner = FakeVssRunner(fail=True, error_text="VSS 拒绝访问")
             manager = self.make(tmp, runner=runner)
 
@@ -164,7 +164,7 @@ class SnapshotManagerTests(unittest.TestCase):
             self.assertIn("拒绝访问", manager.last_error)
 
     def test_state_survives_restart_without_created_stamp(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             runner = FakeVssRunner()
             manager = self.make(tmp, runner=runner)
             manager.create_if_due("C:", now=1.0)
@@ -186,7 +186,7 @@ class SnapshotManagerTests(unittest.TestCase):
         VSS 差异区满会正常淘汰最老副本,不消账则同一条失账每 5 分钟重告一次
         永不停止(2026-11-06 实测 C: 一条失账连刷 140+ 条 WARN)。
         """
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             self.seed_state(tmp, [
                 {"id": "shadow-id-1", "device": SNAP_DEVICE, "created_wall": 1.0},
                 {"id": "shadow-id-stale", "device": SNAP_DEVICE + "x", "created_wall": 2.0},
@@ -216,7 +216,7 @@ class SnapshotManagerTests(unittest.TestCase):
 
     def test_miss_count_persists_across_restart(self):
         """轮数计数落盘:重启不重置,否则每次开机又重告满 3 轮。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             self.seed_state(tmp, [
                 {"id": "shadow-id-stale", "device": SNAP_DEVICE, "created_wall": 1.0},
             ])
@@ -240,7 +240,7 @@ class SnapshotManagerTests(unittest.TestCase):
 
     def test_miss_count_resets_when_shadow_reappears(self):
         """失账 ID 重新出现在系统里:计数清零,重新从首轮数起。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             self.seed_state(tmp, [
                 {"id": "shadow-id-1", "device": SNAP_DEVICE, "created_wall": 1.0,
                  "miss_count": MISS_PRUNE_ROUNDS - 1},
@@ -313,7 +313,7 @@ class SnapshotManagerTests(unittest.TestCase):
     def test_unresolved_device_records_id_for_later_cleanup(self):
         """创建成功但设备名解析失败:ID 必须落盘 —— 否则快照成了
         无人纳管的孤儿(用户机器上已积累过 6 个),也无法在下次成功时删旧。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             runner = FakeVssRunner()
             manager = self.make(tmp, runner=runner, device_lister=FakeDeviceLister(mapping={}),
                                 history_keep=1)
@@ -329,7 +329,7 @@ class SnapshotManagerTests(unittest.TestCase):
 
     def test_resolve_retries_until_listing_catches_up(self):
         """枚举滞后:第一次列表没有、重试后出现 —— 设备应解析成功。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             lister = FakeDeviceLister()
             seen = {"n": 0}
             original = lister.__call__
@@ -353,7 +353,7 @@ class SnapshotManagerTests(unittest.TestCase):
     def test_inflight_create_collapses_second_caller(self):
         """并发护栏:创建进行中时,第二个调用按冷却处理,不触发 VSS 并行
         创建拒绝(实测 return=9)。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             runner = FakeVssRunner()
             manager = self.make(tmp, runner=runner)
 
@@ -364,7 +364,7 @@ class SnapshotManagerTests(unittest.TestCase):
 
     def test_stale_result_files_purged_on_init(self):
         """进程在创建中途退出会留下结果文件;超时的残留在下次初始化清掉。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             stale = Path(tmp) / "pyas_vss_deadbeef.json"
             stale.write_text("{}", encoding="utf-8")
             two_hours_ago = time.time() - 7200.0
@@ -467,7 +467,7 @@ class RollbackTests(unittest.TestCase):
         return snap, live, drive, paths
 
     def test_rollback_restores_quarantines_and_reports(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             snap, live, drive, paths = self.prepare(tmp)
             host = RollbackHost(tmp)
             host._vss = type(
@@ -500,7 +500,7 @@ class RollbackTests(unittest.TestCase):
             self.assertIn(ACTION_ROLLBACK, actions)
 
     def test_whitelisted_files_are_never_touched(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             snap, live, drive, paths = self.prepare(tmp)
             host = RollbackHost(tmp, whitelist={paths["a"]})
             host._vss = type(
@@ -520,7 +520,7 @@ class RollbackTests(unittest.TestCase):
             )
 
     def test_pre_restart_snapshot_is_not_rolled_back(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             snap, live, drive, paths = self.prepare(tmp)
             host = RollbackHost(tmp)
             host._vss = type(
@@ -533,7 +533,7 @@ class RollbackTests(unittest.TestCase):
             self.assertEqual(summary["restored"], 0, "重启前的快照没有时间基准,绝不回滚")
 
     def test_l2_escalation_creates_snapshot_once_per_cooldown(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             host = RollbackHost(tmp)
 
             creations = []
@@ -565,7 +565,7 @@ class RollbackTests(unittest.TestCase):
             self.assertEqual(len(logs), 1, "成功建快照记一条 INFO,失败另记 WARN")
 
     def test_switch_off_disables_tracking(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             host = RollbackHost(tmp)
             host._behavior_switch_value = False
 
@@ -580,7 +580,7 @@ class RollbackTests(unittest.TestCase):
         该方法曾只存在于 VssSnapshotManager 上,宿主没有 -> 轮询线程每轮
         AttributeError,完整性监控实际从未运行(2026-10-31 实测)。
         """
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             host = RollbackHost(tmp)
             sentinel = {"missing": ["D:deadbeef"]}
             stub = unittest.mock.Mock()
@@ -591,7 +591,7 @@ class RollbackTests(unittest.TestCase):
 
     def test_shadow_integrity_works_before_any_snapshot_exists(self):
         """上个会话在册的卷影也要能巡检:懒创建管理器,而不是等首次建快照。"""
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             host = RollbackHost(tmp)
 
             result = host.verify_snapshots_intact()

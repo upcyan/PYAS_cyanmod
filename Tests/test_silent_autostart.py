@@ -35,7 +35,7 @@ Main = extract_class(
 
 class SilentAutostartTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
+        self.directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.directory.cleanup)
         self.app = Autostart()
         self.app.path_localappdata = self.directory.name

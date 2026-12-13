@@ -72,7 +72,7 @@ class RelaunchFromRequestTests(unittest.TestCase):
         return str(path)
 
     def test_launches_launcher_waiting_for_old_pid(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             request = self.write_request(tmp, {'nonce': 'a' * 32, 'relaunch_pid': 777})
             launcher = Path(tmp) / 'PYAS_Launcher.exe'
             launcher.write_bytes(b'')
@@ -91,7 +91,7 @@ class RelaunchFromRequestTests(unittest.TestCase):
                 self.assertIn('777', calls[0].args[0])
 
     def test_missing_or_invalid_pid_is_ignored(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             launcher = Path(tmp) / 'PYAS_Launcher.exe'
             launcher.write_bytes(b'')
 
@@ -108,7 +108,7 @@ class RelaunchFromRequestTests(unittest.TestCase):
                     self.assertEqual(popen.call_count, 0, f"pid={header.get('relaunch_pid')!r} 不应触发重启")
 
     def test_broken_request_file_is_ignored(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             request = Path(tmp) / 'nonce.request'
             request.write_bytes(b'\x01\x02\x03')
 

@@ -48,7 +48,7 @@ class _Host(AutostartMixin):
 
 class LogonLauncherFallbackTests(unittest.TestCase):
     def test_unwritable_directory_falls_back_immediately(self):
-        with tempfile.TemporaryDirectory() as workspace:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as workspace:
             blocker = os.path.join(workspace, "not-a-directory")
             with open(blocker, "w", encoding="utf-8") as stream:
                 stream.write("x")
@@ -66,7 +66,7 @@ class LogonLauncherFallbackTests(unittest.TestCase):
             )
 
     def test_writable_directory_installs_launcher(self):
-        with tempfile.TemporaryDirectory() as workspace:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as workspace:
             host = _Host(workspace)
             self.assertTrue(host._set_registry_autostart(True))
 

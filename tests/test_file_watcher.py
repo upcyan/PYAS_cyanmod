@@ -77,7 +77,7 @@ class WatcherHarness(RealtimeMixin):
 
 class FileWatcherLifecycleTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
+        self.directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.directory.cleanup)
         self.harness = WatcherHarness(self.directory.name)
         self.thread = threading.Thread(target=self.harness.protect_file_thread, daemon=True)

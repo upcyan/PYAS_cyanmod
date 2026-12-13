@@ -113,7 +113,7 @@ class DraftFlowTests(unittest.TestCase):
 class SignerScopeTests(unittest.TestCase):
     def setUp(self):
         import tempfile
-        self.directory = tempfile.TemporaryDirectory()
+        self.directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.directory.cleanup)
         self.path = Path(self.directory.name) / 'signed.exe'
         self.path.write_bytes(b'signed fixture bytes')

@@ -157,7 +157,7 @@ class PolicyAccessTests(unittest.TestCase):
         self.assertEqual(self.backend.prompts,0)
 
     def test_required_store_never_falls_back_to_globally_writable_file(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             self.owner._policy_store = None
             self.owner.file_config = directory + '/Config.json'
             self.assertFalse(self.owner.save_config())

@@ -146,7 +146,7 @@ class InstallationTrustTests(unittest.TestCase):
         self.assertIn(details.get('stage'), {'dacl-clean', 'verified'})
 
     def test_normal_user_writable_directory_is_rejected_with_a_reason(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             probe = Path(directory) / 'helper.exe'
             probe.write_bytes(b'fixture')
             # TEMP is often Administrators-only, which is genuinely safe; grant

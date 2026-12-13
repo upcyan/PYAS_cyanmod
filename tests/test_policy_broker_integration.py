@@ -26,7 +26,7 @@ class BrokerIntegrationTests(unittest.TestCase):
             self.skipTest('isolated broker requires an elevated Windows test runner')
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.directory = Path(self.stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        self.directory = Path(self.stack.enter_context(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
         self.root = self.directory / 'ProtectedPolicy'
         self.stack.enter_context(patch.object(windows, 'user_data_dir', return_value=str(self.directory)))
         self.backend = windows.WindowsPolicyBackend()

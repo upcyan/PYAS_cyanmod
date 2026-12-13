@@ -20,7 +20,7 @@ API = type('API', (), {name: scope[name] for name in ('init_whitelist', 'is_in_w
 
 class BuiltinWhitelistTests(unittest.TestCase):
     def test_installed_menu_component_is_exact_file_entry(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             api = API()
             api.path_pyas = directory
             api.file_pyas = str(Path(directory) / 'PYAS.exe')
@@ -32,7 +32,7 @@ class BuiltinWhitelistTests(unittest.TestCase):
             api.manage_named_list.assert_called_once_with('white_list', [api.file_pyas, str(menu)], action='add')
 
     def test_missing_helper_or_directory_is_not_added(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             api = API()
             api.path_pyas = directory
             api.file_pyas = str(Path(directory) / 'PYAS.exe')
@@ -50,7 +50,7 @@ class BuiltinWhitelistTests(unittest.TestCase):
         self.assertNotIn('self.start_daemon_thread(self.init_whitelist)', text)
 
     def test_copy_requires_installed_content_and_correct_name(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             installed = Path(directory) / 'installed' / 'PYAS_Menu.exe'
             installed.parent.mkdir()
             installed.write_bytes(b'trusted component')
@@ -66,7 +66,7 @@ class BuiltinWhitelistTests(unittest.TestCase):
             self.assertFalse(is_menu_component_copy(renamed, expected))
 
     def test_digest_rejects_missing_empty_and_oversized_files(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             target = Path(directory) / 'PYAS_Menu.exe'
             self.assertIsNone(component_digest(target))
             target.touch()
@@ -76,7 +76,7 @@ class BuiltinWhitelistTests(unittest.TestCase):
             self.assertIsNone(component_digest(target))
 
     def test_scan_whitelist_uses_content_trust_without_persisting_copy_path(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             api = API()
             api.path_pyas = str(Path(directory) / 'installed')
             Path(api.path_pyas).mkdir()

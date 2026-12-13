@@ -19,7 +19,7 @@ class DeferredThread:
 
 class UpdateProtocolTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.temp.cleanup)
         self.payload = b'fixture installer bytes'
         self.fetch = Mock()
@@ -178,7 +178,7 @@ class LatestCheckTests(unittest.TestCase):
         funcs = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
         scope = {}; exec(compile(ast.Module(body=funcs, type_ignores=[]), 'PYAS_Tools.py', 'exec'), scope)
         API = type('API', (), {name: scope[name] for name in names})
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             app = API(); app.path_user = directory; app.lock_update = threading.RLock()
             app._github_get = Mock(); app._emit_ui_js = Mock(); app.write_log = Mock()
             held, release = threading.Event(), threading.Event()
