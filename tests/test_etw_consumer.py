@@ -666,3 +666,160 @@ class UnknownProcessKeyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+
+class AgentTreeNoiseTests(unittest.TestCase):
+    """智能体自有目录树的自更新/装包不参与勒索突发计数(实测 WorkBuddy
+    10 秒改写 40 个文档类:宿主自更新在 AppData/Local/Programs/WorkBuddy,
+    子进程 node.exe 在 ~/.workbuddy 里 npm 装 @tencent/slidep)。
+
+    防「防护真空」的三道边界在此锁死:
+    1. 家族树由写入方映像路径上的智能体段推导,树外写照常计数告警;
+    2. 只豁免突发计数,台账/溯源保留(内容检测与回滚能力不受影响);
+    3. 混合突发不成立:树内写不计数,树外(用户文档)写照常计数,
+       穿插洗白无法把阈值压下去。
+    """
+
+    def make_host(self, images):
+        import threading
+
+        class _Host(etw.EtwMixin):
+            def __init__(self):
+                self.lock_config = threading.RLock()
+                self.pyas_config = {"suffix": [".docx"]}
+                self._etw_suffix_stamp = 0.0
+                self._etw_suffixes = frozenset()
+                self._etw_pid_info = etw.PidInfoCache(None)
+                self._etw_heuristic = etw.BurstHeuristic(
+                    threshold=2, window_seconds=10.0, cooldown_seconds=60.0,
+                    pre_existing_seconds=0.0
+                )
+                self.reached = []
+                self.whitelisted = set()
+                self.writer_images = dict(images)
+
+            def _etw_writer_trusted(self, pid):
+                return False
+
+            def _etw_writer_image(self, pid):
+                return self.writer_images.get(pid, "")
+
+            def _behavior_on_write(self, pid, path):
+                self.reached.append(path)
+
+            def _behavior_maybe_rollback(self, pid):
+                self.reached.append(f"rollback:{pid}")
+
+            def write_log(self, *args, **kwargs):
+                self.reached.append(("log", args, kwargs))
+
+            def dispatch_notification(self, *args, **kwargs):
+                pass
+
+            def _loc(self, texts):
+                return texts.get("simplified_switch") or ""
+
+            def is_in_whitelist(self, path):
+                return path in self.whitelisted
+
+        return _Host()
+
+    @staticmethod
+    def _alerts(reached):
+        return [r for r in reached if isinstance(r, tuple) and r[0] == "log"]
+
+    @staticmethod
+    def _ledger(reached):
+        return [r for r in reached if isinstance(r, str)]
+
+    def test_agent_child_package_install_is_noise(self):
+        """node 子进程(npm 装 @tencent/slidep)批量改写自家树内文档不告警:
+        映像路径上的 .workbuddy 段归入 WorkBuddy 家族,树内写豁免计数;
+        台账保留(回滚能力不受豁免影响)。"""
+        host = self.make_host({
+            700: "C:\\Users\\u\\.workbuddy\\binaries\\node\\versions\\22.23.4-6\\node.exe",
+        })
+        root = "C:\\Users\\u\\.workbuddy\\binaries\\node\\versions\\22.23.4-6"
+
+        host._on_etw_write(700, root + "\\node_modules\\@tencent\\slidep.staging.27792.x\\slidep\\README.docx")
+        host._on_etw_write(700, root + "\\node_modules\\agent-base\\README.docx")
+
+        self.assertEqual(self._alerts(host.reached), [], "家族树内的装包写不得触发勒索告警")
+        self.assertEqual(len(self._ledger(host.reached)), 2, "台账必须保留")
+
+    def test_agent_host_self_update_is_noise(self):
+        """宿主(WorkBuddy.exe)在安装树内自更新改写自身文件不告警。"""
+        host = self.make_host({
+            701: "C:\\Users\\u\\AppData\\Local\\Programs\\WorkBuddy\\versions\\.5.13.1.staging\\WorkBuddy.exe",
+        })
+        base = "C:\\Users\\u\\AppData\\Local\\Programs\\WorkBuddy\\versions\\.5.13.1.staging"
+
+        host._on_etw_write(701, base + "\\LICENSE.electron.docx")
+        host._on_etw_write(701, base + "\\resources\\app.asar.unpacked\\cli\\README.docx")
+
+        self.assertEqual(self._alerts(host.reached), [], "安装树内的自更新写不得触发勒索告警")
+
+    def test_escape_write_still_alerts_mixed_burst_cannot_launder(self):
+        """防洗白核心:树内写豁免计数,但逃逸到用户文档的写照常计数 ——
+        智能体哪怕大部分写在自己树里,只要碰到用户文档就会走满阈值告警。"""
+        host = self.make_host({
+            700: "C:\\Users\\u\\.workbuddy\\binaries\\node\\versions\\22.23.4-6\\node.exe",
+        })
+        root = "C:\\Users\\u\\.workbuddy\\binaries\\node\\versions\\22.23.4-6"
+
+        host._on_etw_write(700, root + "\\node_modules\\pkg\\README.docx")   # 树内:豁免
+        host._on_etw_write(700, "C:\\Users\\u\\Documents\\report.docx")    # 树外:计数 1
+        host._on_etw_write(700, "C:\\Users\\u\\Documents\\backup.docx")    # 树外:计数 2,告警
+
+        self.assertEqual(len(self._alerts(host.reached)), 1, "混合突发必须全量告警")
+        self.assertIn("rollback:700", host.reached, "告警路径的回滚钩子照常触发")
+
+    def test_unrelated_process_writing_in_agent_tree_is_counted(self):
+        """映像路径没有家族段(落在 Temp 的无关进程)写智能体目录树:不享
+        豁免 —— 树归属必须能由写入方自身证明(fail-closed)。"""
+        host = self.make_host({
+            700: "C:\\Users\\u\\AppData\\Local\\Temp\\evil\\payload.exe",
+        })
+
+        host._on_etw_write(700, "C:\\Users\\u\\.workbuddy\\binaries\\a.docx")
+        host._on_etw_write(700, "C:\\Users\\u\\.workbuddy\\binaries\\b.docx")
+
+        self.assertEqual(len(self._alerts(host.reached)), 1, "无家族段的写入方必须照常告警")
+
+    def test_segment_boundary_blocks_substring_family_match(self):
+        """家族段必须完整命中(任意盘符下的 workbuddyx 不算 WorkBuddy 家族):
+        token 的子串匹配不得把任意目录升格为家族树。"""
+        host = self.make_host({
+            700: "C:\\evil\\workbuddyx\\node.exe",
+        })
+
+        host._on_etw_write(700, "C:\\evil\\workbuddyx\\a.docx")
+        host._on_etw_write(700, "C:\\evil\\workbuddyx\\b.docx")
+
+        self.assertEqual(len(self._alerts(host.reached)), 1, "子串目录不得误认家族树")
+
+    def test_missing_image_fails_closed(self):
+        """写入方即抛即退、映像解析不到:豁免必须证明树归属,证明不了就
+        照常计数告警(fail-closed)。"""
+        host = self.make_host({})
+
+        host._on_etw_write(7620, "C:\\Users\\u\\.workbuddy\\binaries\\node\\versions\\22.23.4-6\\a.docx")
+        host._on_etw_write(7620, "C:\\Users\\u\\.workbuddy\\binaries\\node\\versions\\22.23.4-6\\b.docx")
+
+        self.assertEqual(len(self._alerts(host.reached)), 1, "映像缺失不得豁免")
+
+    def test_family_root_is_path_segment_bounded(self):
+        """_agent_family_root 单元约束:段两端必须是分隔符/端点,且命中
+        的是已知家族 token;非智能体路径返回空。"""
+        f = etw.EtwMixin._agent_family_root
+        self.assertEqual(
+            f("C:\\Users\\u\\.workbuddy\\binaries\\node\\node.exe"),
+            "c:\\users\\u\\.workbuddy")
+        self.assertEqual(
+            f("C:\\Users\\u\\AppData\\Local\\Programs\\WorkBuddy\\WorkBuddy.exe"),
+            "c:\\users\\u\\appdata\\local\\programs\\workbuddy")
+        self.assertEqual(f("C:\\evil\\workbuddyx\\node.exe"), "")
+        self.assertEqual(f("C:\\Windows\\notepad.exe"), "")
+        self.assertEqual(f(""), "")

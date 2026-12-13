@@ -2258,6 +2258,11 @@ class EtwMixin:
     def _etw_burst_noise(self, path: str, pid: int, writer_trusted=None) -> bool:
         """不参与勒索突发计数、但保留台账与溯源的路径。
 
+        智能体自有目录树的自更新/装包(WorkBuddy 在 ~/.workbuddy 里 npm
+        装 @tencent/slidep、AppData\\Local\\Programs\\WorkBuddy 自更新改写
+        自身文件,均实测 10 秒 40 个文档类撞满阈值)排最前:家族段在写入方
+        映像路径上,树内写不构成「用户文档被批量改写」的威胁。
+
         程序目录(安全软件诱饵/安装器解包/服务配置)、应用数据目录(浏览器
         扩展图标/缓存)、游戏内容目录(Steam 下载 chunk)的共同点是:写入方
         在写「自己的内容」,不是对用户文档的勒索式改写。pre-existing 过滤
@@ -2270,6 +2275,12 @@ class EtwMixin:
            特定路径」:签名程序写别人的 Program Files 照样告警;
         3. AppData 是唯一例外(程序写自身数据区,非文档位置),签名即可。
         """
+        # 智能体自有目录树豁免(见 _etw_agent_tree_noise):排在程序区域门
+        # 之前 —— ~/.workbuddy 这类家目录数据树不在段名表里,签名门也过不了
+        # (智能体多为未签名),按旧逻辑必计满阈值。
+        if self._etw_agent_tree_noise(path, pid):
+            return True
+
         if not self._path_in_program_area(path):
             return False
 
@@ -2304,6 +2315,89 @@ class EtwMixin:
         image_dir = os.path.dirname(image).lower().rstrip("\\")
 
         return bool(image_dir) and path_lower.startswith(image_dir + "\\")
+
+    def _etw_agent_tree_noise(self, path: str, pid: int) -> bool:
+        """写入目标是写入方所属智能体家族的自有目录树 → 不参与突发计数。
+
+        防「防护真空」的三道边界(刻意收窄,全部满足才豁免,任一不满足
+        fail-closed 照常计数告警):
+        1. 家族树由写入方映像路径上的智能体段推导(.workbuddy/WorkBuddy/
+           .claude/.codex/…),树由段名定界 —— 树外的任何写(用户文档、
+           桌面、其它程序目录)不在豁免之列;
+        2. 只豁免突发计数这一个环节:行为台账、写入方溯源、签名/ML/YARA
+           检测、诱饵文件、卷影完整性监控全部照常 —— 恶意利用智能体在树内
+           做破坏仍有台账可回滚、仍会被内容检测抓住;
+        3. 混合突发不成立:树内写不计数,而树外(用户文档)的写照常计数
+           —— 提示注入/被接管的智能体哪怕 39 个写在自己树里、只要 1 个
+           落到用户文档,计数就会走满阈值全量告警,不存在「穿插洗白」。
+
+        映像解析不到(写入方即抛即退)一律 False:豁免必须能证明树归属。
+        """
+        image = self._etw_writer_image(pid)
+
+        if not image:
+            return False
+
+        family_root = self._agent_family_root(image)
+
+        if not family_root:
+            return False
+
+        path_lower = str(path or '').lower()
+        return path_lower.startswith(family_root + '\\')
+
+    @staticmethod
+    def _agent_family_root(image: str) -> str:
+        """写入方映像路径所属的智能体家族根目录;与任何已知家族无关返回 ''。
+
+        命中规则:AGENT_CATALOG 的 token 作为完整路径段出现在映像路径上
+        (前后都是分隔符或路径端点,排除 c:\\workbuddyx\\ 这类误配),家族
+        根 = 该段之前的路径前缀。如:
+          ...\\.workbuddy\\binaries\\node\\…\\node.exe → …\\.workbuddy
+          ...\\Programs\\WorkBuddy\\versions\\…\\WorkBuddy.exe → …\\WorkBuddy
+        这样子进程(node/npm 装包)与宿主(WorkBuddy-app.exe)共享同一棵
+        家族树,宿主的批量自更新与子进程的装包都能豁免。
+        """
+        lowered = str(image or '').lower()
+
+        if not lowered:
+            return ''
+
+        try:
+            from PYAS_Agents import AGENT_CATALOG
+        except Exception:
+            return ''
+
+        for entry in AGENT_CATALOG:
+            for token in entry.get('tokens', ()):
+                marker = str(token).lower()
+
+                if not marker:
+                    continue
+
+                index = lowered.find(marker)
+
+                while index >= 0:
+                    end = index + len(marker)
+                    # 段起点允许点前缀(.workbuddy 这类家目录以 . 开头,
+                    # token 命中的是去掉点之后的部分);点的前一个字符
+                    # 仍须是分隔符/端点,挡住 foo.workbuddy 这类文件名。
+                    boundary_before = (
+                        index == 0
+                        or lowered[index - 1] == '\\'
+                        or (lowered[index - 1] == '.'
+                            and (index == 1 or lowered[index - 2] == '\\'))
+                    )
+                    # 段终点必须是分隔符/端点(workbuddy.evil 这类把写位
+                    # 藏进同段文件名的形态不匹配)
+                    boundary_after = end >= len(lowered) or lowered[end] == '\\'
+
+                    if boundary_before and boundary_after:
+                        return lowered[:end]
+
+                    index = lowered.find(marker, index + 1)
+
+        return ''
 
     def _etw_writer_image(self, pid: int) -> str:
         """写入方映像路径(事件时刻解析并缓存,进程退出后仍可验签)。"""
