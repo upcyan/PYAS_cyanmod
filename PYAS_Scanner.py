@@ -290,6 +290,23 @@ class ScannerMixin(CloudQueueMixin):
                         )
                         return False
                     if isinstance(yara_label, DetectionResult):
+                        # 浏览器扩展的解包/安装目录(Chrome/Edge 安装或更新 CRX 时的
+                        # %TEMP%\scoped_dir*\CRX_INSTALL 与 User Data\*\Extensions):
+                        # 压缩过的大 JS bundle 天然含 "WScrip"/"new Array"/"fromCharCode"
+                        # 等碎片串,能力型启发规则在这类目录的误报率成片(实测 2026-12-16:
+                        # Avast 扩展的 background.js 撞 Trojan_JS_FragmentedWSH)。
+                        # 与智能体目录树同一边界:只降级启发规则这一环,签名/ML/AMSI
+                        # 照常拦截,扩展目录之外照常弹窗,每次降级留 WARN 审计。
+                        if not self._path_in_agent_tree(file_path) and self._path_in_browser_extension_dir(file_path):
+                            self.write_log(
+                                "WARN", "Agent Related Event",
+                                source=file_path,
+                                detail=self._loc(_LT["browser_extension_heuristic_downgraded"]).format(
+                                    str(yara_label)),
+                                success=True,
+                            )
+                            return False
+                    if isinstance(yara_label, DetectionResult):
                         return yara_label
                     return detection_result(yara_label, "yr")
         except Exception:
@@ -328,6 +345,56 @@ class ScannerMixin(CloudQueueMixin):
 
                 if any(fnmatch.fnmatch(segment, tail) for segment in segments):
                     return True
+
+        return False
+
+    # Chrome/Edge 在 User Data 下存放已安装扩展的浏览器产品目录名
+    BROWSER_EXTENSION_PRODUCTS = (
+        ("google", "chrome"),
+        ("microsoft", "edge"),
+    )
+
+    @classmethod
+    def _path_in_browser_extension_dir(cls, path):
+        """文件路径是否落在浏览器扩展的解包/安装目录内。
+
+        两类位置(大小写不敏感,按路径段匹配,不依赖文件名):
+        1. 安装/更新 CRX 时的临时解包目录:...\\Temp\\scoped_dir*\\CRX_INSTALL\\...
+        2. 已安装扩展目录:...\\{Google\\Chrome|Microsoft\\Edge}\\User Data\\<profile>\\Extensions\\...
+
+        只用于"能力型启发规则命中降级为记录"这一环节,与智能体家族目录树
+        同一防护边界:签名/ML/AMSI 与目录之外的命中都不受影响。"""
+        lowered = str(path or '').strip().lower().replace('/', '\\')
+
+        if not lowered:
+            return False
+
+        segments = [segment for segment in lowered.split('\\') if segment]
+
+        if len(segments) < 2:
+            return False
+
+        # 1) CRX_INSTALL 临时解包目录:scoped_dir* 的下一段必须是 crx_install
+        for index in range(len(segments) - 1):
+            if fnmatch.fnmatch(segments[index], 'scoped_dir*') and segments[index + 1] == 'crx_install':
+                return True
+
+        # 2) 已安装扩展:...\<product>\user data\<profile>\extensions\...
+        for index, segment in enumerate(segments):
+            if segment != 'user data' or index + 2 >= len(segments):
+                continue
+
+            if segments[index + 2] != 'extensions':
+                continue
+
+            prefix = segments[:index]
+
+            if any(
+                prefix[pos] == product[0] and prefix[pos + 1] == product[1]
+                for pos in range(len(prefix) - 1)
+                for product in cls.BROWSER_EXTENSION_PRODUCTS
+            ):
+                return True
 
         return False
 

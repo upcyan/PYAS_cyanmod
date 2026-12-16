@@ -113,7 +113,9 @@ class WebSessionRunTests(unittest.TestCase):
 class SessionAttributeAuditTests(unittest.TestCase):
     """静态防线:会话类不得读取自身未定义的 self.<attr>。"""
 
-    SESSION_CLASSES = ("_WebThreatDialogSession", "_ThreatDialogSession", "_WebDecisionAPI")
+    SESSION_CLASSES = ("_WebThreatDialogSession", "_ThreatDialogSession", "_WebDecisionAPI",
+                       "_NativeVerdictDialog", "_NativeThreatDialogSession",
+                       "_NativeFalsePositiveDialog")
     DYNAMIC = {"hwnd", "window", "session", "api", "owner", "queue"}
 
     def test_no_undefined_self_attribute(self):
@@ -170,8 +172,12 @@ class FailureNotifyTests(unittest.TestCase):
 
         queue = _ThreatPromptQueue(
             session_factory=boom,
+            retry_delays=(0,),
             failure_notify=lambda action, source, target, code: notified.append((action, source, target)),
         )
+        # 单独运行本模块时不会有别的测试顺手打桩原生兜底窗;显式桩掉,
+        # 以免 _run() 真的弹出模态窗把测试挂住(无头环境同理)
+        queue._native_verdict_prompt = lambda request: "block"
         request = _DecisionRequest("zh", "title", "body", None,
                                    action="File Block", source="C:\\x\\suspect.js")
         queue.pending.append(request)
@@ -186,7 +192,8 @@ class FailureNotifyTests(unittest.TestCase):
         def boom(*args, **kwargs):
             raise RuntimeError("window creation failed")
 
-        queue = _ThreatPromptQueue(session_factory=boom)
+        queue = _ThreatPromptQueue(session_factory=boom, retry_delays=(0,))
+        queue._native_verdict_prompt = lambda request: "block"
         request = _DecisionRequest("zh", "title", "body", None, action="File Block", source="C:\\x.js")
         queue.pending.append(request)
 

@@ -192,6 +192,34 @@ DIALOG_TEXTS = {
         "russian_switch": "Разрешить",
         "slovenian_switch": "Dovoli",
     },
+    # 原生兜底裁决窗(WebView2 不可用时的最后一道界面)按钮文案:
+    # 不用系统 MessageBox 的「是/否」——「是」在用户直觉里常被当成「拦截」。
+    "native_btn_allow": {
+        "traditional_switch": "允許放行",
+        "simplified_switch": "允许放行",
+        "english_switch": "Allow",
+        "japanese_switch": "許可する",
+        "korean_switch": "허용",
+        "french_switch": "Autoriser",
+        "spanish_switch": "Permitir",
+        "hindi_switch": "अनुमति दें",
+        "arabic_switch": "السماح",
+        "russian_switch": "Разрешить",
+        "slovenian_switch": "Dovoli",
+    },
+    "native_btn_block": {
+        "traditional_switch": "繼續攔截",
+        "simplified_switch": "继续拦截",
+        "english_switch": "Keep blocking",
+        "japanese_switch": "ブロックを続ける",
+        "korean_switch": "계속 차단",
+        "french_switch": "Continuer à bloquer",
+        "spanish_switch": "Seguir bloqueando",
+        "hindi_switch": "अवरुद्ध करते रहें",
+        "arabic_switch": "متابعة الحظر",
+        "russian_switch": "Продолжить блокировку",
+        "slovenian_switch": "Nadaljuj z blokiranjem",
+    },
     "label_source": {
         "traditional_switch": "來源",
         "simplified_switch": "来源",
@@ -632,6 +660,14 @@ def loc_dialog_text(lang, key):
     return text_dict.get(lang) or text_dict.get("english_switch") or text_dict.get("traditional_switch", "")
 
 
+def native_verdict_labels(lang):
+    """原生兜底裁决窗的两个按钮文案(按告警语言本地化,缺省回落英文/繁体)。"""
+    return {
+        "allow": loc_dialog_text(lang, "native_btn_allow"),
+        "block": loc_dialog_text(lang, "native_btn_block"),
+    }
+
+
 def loc_threat_description(lang, action):
     text_dict = THREAT_DESCRIPTIONS.get(action, {})
     return text_dict.get(lang) or text_dict.get("traditional_switch", "")
@@ -907,8 +943,9 @@ class _ThreatPromptQueue:
     """One UI worker per application; FIFO decisions never expire while queued."""
 
     def __init__(self, session_factory=None, capacity=256, policy_lookup=None, ai_starter=None,
-                 failure_notify=None, popup_hold=None, retry_delays=None):
+                 failure_notify=None, popup_hold=None, retry_delays=None, owner=None):
         self.condition = threading.Condition()
+        self.owner = owner
         self.pending = deque()
         self.active = None
         self.session = None
@@ -925,6 +962,10 @@ class _ThreatPromptQueue:
         # 威胁窗初始化的阶梯重试间隔(WebView2 Runtime 更新窗口期自愈);
         # 测试注入小间隔
         self.retry_delays = tuple(retry_delays) if retry_delays is not None else (0, 10, 45)
+        # 同一进程内 WebView2 环境一旦初始化失败(运行时换版本导致 COM 失联),
+        # 后续新建窗口仍会落到同一个已断开的对象上,重试不会自愈;
+        # 置位后下一条告警不再空等 0/10/45 秒,直接走原生威胁弹窗。
+        self.webview_unavailable = False
 
     def set_ai_state(self, request, state):
         """AI 分析线程回写建议状态;用户已裁决的事件不再更新。"""
@@ -1075,38 +1116,54 @@ class _ThreatPromptQueue:
 
                 fallback_choice = "block"
                 session = None
-                # WebView2 Runtime 自动更新窗口期(实测 2026-12-11:更新中旧进程
-                # 创建新环境必失败 RPC_E_DISCONNECTED/没有注册类,数分钟内自愈)
-                # 威胁窗初始化按 0/10/45 秒阶梯重试;三连败才降级原生裁决,
-                # 避免把「运行时在换血」变成「弹窗不可用→静默自动处置」。
-                last_error = None
-                for delay in self.retry_delays:
-                    if delay:
-                        time.sleep(delay)
-                    try:
+                webview_failed = False
+                fresh_failure = False
+                with self.condition:
+                    skip_webview = self.webview_unavailable
+                if skip_webview:
+                    # 最近一次 WebView 初始化已失败:同一进程的重试不会自愈,
+                    # 跳过阶梯重试直接进原生威胁弹窗(不再重复回执)。
+                    webview_failed = True
+                else:
+                    # WebView2 Runtime 自动更新窗口期(实测 2026-12-11:更新中旧进程
+                    # 创建新环境必失败 RPC_E_DISCONNECTED/没有注册类,数分钟内自愈)
+                    # 威胁窗初始化按 0/10/45 秒阶梯重试;三连败才降级原生裁决,
+                    # 避免把「运行时在换血」变成「弹窗不可用→静默自动处置」。
+                    last_error = None
+                    for delay in self.retry_delays:
+                        if delay:
+                            time.sleep(delay)
+                        try:
+                            with self.condition:
+                                self.session = self.session_factory(
+                                    request.lang, request.title, request.message, request.timeout,
+                                    lambda n: loc_dialog_text(request.lang, "countdown_auto_block").replace("{0}", str(n)),
+                                    queue=self,
+                                )
+                                session = self.session
+                            session.run()
+                            last_error = None
+                            break
+                        except Exception as attempt_error:
+                            last_error = attempt_error
+                            session = None
+                            log_exception("PYAS_Dialog._ThreatPromptQueue._run")
+                    if last_error is not None:
+                        webview_failed = True
+                        fresh_failure = True
                         with self.condition:
-                            self.session = self.session_factory(
-                                request.lang, request.title, request.message, request.timeout,
-                                lambda n: loc_dialog_text(request.lang, "countdown_auto_block").replace("{0}", str(n)),
-                                queue=self,
-                            )
-                            session = self.session
-                        session.run()
-                        last_error = None
-                        break
-                    except Exception as attempt_error:
-                        last_error = attempt_error
-                        session = None
-                        log_exception("PYAS_Dialog._ThreatPromptQueue._run")
-                if last_error is not None:
+                            self.webview_unavailable = True
+                if webview_failed:
                     # 弹窗创建/运行失败时下面 finally 会按 fallback_choice 收尾:
                     # 必须让用户知道"有东西被拦了、原因是裁决界面不可用",
-                    # 否则就是看不见的静默拦截。
-                    try:
-                        if self.failure_notify:
-                            self.failure_notify(request.action, request.source, request.target, None)
-                    except Exception:
-                        log_exception("PYAS_Dialog._ThreatPromptQueue._run.notify")
+                    # 否则就是看不见的静默拦截。只在首次失败时回执一次,
+                    # 后续直接走原生弹窗已经让用户看到告警。
+                    if fresh_failure:
+                        try:
+                            if self.failure_notify:
+                                self.failure_notify(request.action, request.source, request.target, None)
+                        except Exception:
+                            log_exception("PYAS_Dialog._ThreatPromptQueue._run.notify")
                     # WebView2 环境偶发初始化失败(2026-11-02 实测:某次自启实例三连
                     # 失败且新窗口重试无效,进程重启即愈)。降级 Win32 原生询问窗完成
                     # 裁决——它不依赖 WebView2,至少让用户看到拦了什么、亲手选择。
@@ -1119,20 +1176,43 @@ class _ThreatPromptQueue:
                 # Window creation failures still resolve the current request.
                 self.complete(fallback_choice)
 
-    @staticmethod
-    def _native_verdict_prompt(request):
-        """WebView2 不可用时的原生裁决兜底:是=放行,否=拦截,关闭=拦截。
+    def _native_verdict_prompt(self, request):
+        """WebView2 不可用时的原生兜底:优先完整原生威胁弹窗,失败再退最小裁决窗。
 
-        按钮文案由系统按用户区域本地化;标题/正文沿用请求里已本地化的文本。
-        置顶询问,与弹窗同一交互级别 —— 不允许在无人值守时因界面故障
-        静默折叠成拦截(fail-closed 仍兜底,但先给用户一次亲手选择的机会)。
+        完整原生会话复用同一队列与 _WebDecisionAPI:倒计时、本次/永久记住、
+        误报入口、AI 建议都走与 WebView 弹窗相同的后端;窗口创建/运行失败时
+        再退到只保证「允许放行/继续拦截」的 _NativeVerdictDialog(fail-closed)。
         """
-        mb = ctypes.windll.user32.MessageBoxW
-        mb.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint]
-        mb.restype = ctypes.c_int
-        flags = 0x00000004 | 0x00000030 | 0x00040000 | 0x00010000  # YESNO|ICONWARNING|TOPMOST|SETFOREGROUND
-        answer = mb(None, str(request.message or ""), str(request.title or "PYAS"), flags)
-        return "allow" if answer == 6 else "block"  # IDYES=6
+        lang = str(getattr(request, "lang", "") or "")
+        if self.owner is not None and not request.done.is_set():
+            session = None
+            try:
+                session = _NativeThreatDialogSession(
+                    lang, str(getattr(request, "title", "") or ""),
+                    str(getattr(request, "message", "") or ""),
+                    getattr(request, "timeout", None),
+                    lambda n: loc_dialog_text(lang, "countdown_auto_block").replace("{0}", str(n)),
+                    queue=self, owner=self.owner,
+                )
+                with self.condition:
+                    self.session = session
+                session.run()
+            except Exception:
+                log_exception("PYAS_Dialog._ThreatPromptQueue._native_verdict_prompt.session")
+            finally:
+                if session is not None:
+                    with self.condition:
+                        if self.session is session:
+                            self.session = None
+            if request.done.is_set():
+                return request.choice
+        dialog = _NativeVerdictDialog(
+            str(request.title or "PYAS"),
+            str(request.message or ""),
+            native_verdict_labels(lang),
+            lang,
+        )
+        return dialog.run()
 
     def reopen(self):
         with self.condition:
@@ -1179,6 +1259,305 @@ class _ThreatPromptQueue:
         # 队列关闭同样叫停 AI:不留下无人消费的在途请求
         for request in drained:
             self.cancel_ai(request)
+
+
+WM_KEYDOWN = 0x0100
+VK_RETURN = 0x0D
+VK_ESCAPE = 0x1B
+SS_NOPREFIX = 0x0080
+DT_EXPANDTABS = 0x0040
+DT_WORDBREAK = 0x0010
+DT_CALCRECT = 0x0400
+DT_NOPREFIX = 0x0800
+DT_EDITCONTROL = 0x2000
+
+
+class _NativeVerdictDialog:
+    """原生兜底裁决窗(纯 user32/gdi32,不依赖 WebView2 与 ComCtl32 TaskDialog)。
+
+    MessageBoxW 的按钮文案由系统固定为「是/否」,无法改成「允许放行/继续拦截」;
+    这里用最小 Win32 窗口承载同样的职责:标题+正文(Loc 已本地化)、两个显式
+    按钮、置顶询问。关闭窗口 / Esc / 初始化失败一律返回 block(fail-closed)。
+    """
+
+    _class_counter = 0
+
+    def __init__(self, title, message, labels, lang=""):
+        self.title = str(title or "PYAS")
+        self.message = str(message or "")
+        self.labels = labels if isinstance(labels, dict) else {}
+        self.lang = lang or ""
+        self.choice = "block"
+        self.hwnd = None
+        self.wndproc_ref = None
+        self.font_body = None
+        self._allow_hwnd = None
+        self._block_hwnd = None
+        self._scale = 1.0
+        _NativeVerdictDialog._class_counter += 1
+        self.class_name = f"PYAS_NativeVerdict_{_NativeVerdictDialog._class_counter}"
+
+    @property
+    def user32(self):
+        return ctypes.windll.user32
+
+    @staticmethod
+    def _choice_for_command(command_id):
+        """按钮命令 -> 裁决。只有「允许放行」才是 allow,其余一律 block。"""
+        return "allow" if command_id == ID_ALLOW_BUTTON else "block"
+
+    def _dpi_scale(self):
+        try:
+            get_dpi = getattr(self.user32, "GetDpiForSystem", None)
+            if get_dpi:
+                return (get_dpi() or 96) / 96.0
+        except Exception:
+            log_exception("PYAS_Dialog._NativeVerdictDialog._dpi_scale")
+        return 1.0
+
+    def _ensure_api(self):
+        user32 = self.user32
+        gdi32 = ctypes.windll.gdi32
+        kernel32 = ctypes.windll.kernel32
+        user32.GetDC.argtypes = [ctypes.wintypes.HWND]
+        user32.GetDC.restype = ctypes.c_void_p
+        user32.ReleaseDC.argtypes = [ctypes.wintypes.HWND, ctypes.c_void_p]
+        user32.ReleaseDC.restype = ctypes.c_int
+        user32.DrawTextW.argtypes = [
+            ctypes.c_void_p, ctypes.wintypes.LPCWSTR, ctypes.c_int,
+            ctypes.POINTER(ctypes.wintypes.RECT), ctypes.c_uint,
+        ]
+        user32.DrawTextW.restype = ctypes.c_int
+        gdi32.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        gdi32.SelectObject.restype = ctypes.c_void_p
+        gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
+        gdi32.DeleteObject.restype = ctypes.wintypes.BOOL
+        gdi32.CreateFontW.argtypes = [ctypes.c_int] * 5 + [ctypes.c_uint] * 8 + [ctypes.wintypes.LPCWSTR]
+        gdi32.CreateFontW.restype = ctypes.c_void_p
+        user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+        user32.RegisterClassW.restype = ctypes.wintypes.WORD
+        user32.UnregisterClassW.argtypes = [ctypes.wintypes.LPCWSTR, ctypes.wintypes.HINSTANCE]
+        user32.UnregisterClassW.restype = ctypes.wintypes.BOOL
+        user32.LoadCursorW.argtypes = [ctypes.wintypes.HINSTANCE, ctypes.wintypes.LPCWSTR]
+        user32.LoadCursorW.restype = ctypes.c_void_p
+        user32.CreateWindowExW.argtypes = [
+            ctypes.wintypes.DWORD, ctypes.wintypes.LPCWSTR, ctypes.wintypes.LPCWSTR,
+            ctypes.wintypes.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.wintypes.HWND, ctypes.wintypes.HMENU, ctypes.wintypes.HINSTANCE,
+            ctypes.c_void_p,
+        ]
+        user32.CreateWindowExW.restype = ctypes.wintypes.HWND
+        user32.DestroyWindow.argtypes = [ctypes.wintypes.HWND]
+        user32.DestroyWindow.restype = ctypes.wintypes.BOOL
+        user32.GetClientRect.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.RECT)]
+        user32.GetClientRect.restype = ctypes.wintypes.BOOL
+        user32.AdjustWindowRectEx.argtypes = [
+            ctypes.POINTER(ctypes.wintypes.RECT), ctypes.wintypes.DWORD,
+            ctypes.wintypes.BOOL, ctypes.wintypes.DWORD,
+        ]
+        user32.AdjustWindowRectEx.restype = ctypes.wintypes.BOOL
+        user32.SystemParametersInfoW.argtypes = [
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint,
+        ]
+        user32.SystemParametersInfoW.restype = ctypes.wintypes.BOOL
+        user32.SetWindowPos.argtypes = [
+            ctypes.wintypes.HWND, ctypes.wintypes.HWND, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint,
+        ]
+        user32.SetWindowPos.restype = ctypes.wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [ctypes.wintypes.HWND]
+        user32.SetForegroundWindow.restype = ctypes.wintypes.BOOL
+        user32.SetFocus.argtypes = [ctypes.wintypes.HWND]
+        user32.SetFocus.restype = ctypes.wintypes.HWND
+        user32.GetFocus.argtypes = []
+        user32.GetFocus.restype = ctypes.wintypes.HWND
+        user32.SendMessageW.argtypes = [
+            ctypes.wintypes.HWND, ctypes.wintypes.UINT,
+            ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM,
+        ]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+        user32.GetMessageW.argtypes = [
+            ctypes.POINTER(ctypes.wintypes.MSG), ctypes.wintypes.HWND,
+            ctypes.c_uint, ctypes.c_uint,
+        ]
+        user32.GetMessageW.restype = ctypes.wintypes.BOOL
+        user32.IsDialogMessageW.argtypes = [
+            ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.MSG),
+        ]
+        user32.IsDialogMessageW.restype = ctypes.wintypes.BOOL
+        user32.TranslateMessage.argtypes = [ctypes.POINTER(ctypes.wintypes.MSG)]
+        user32.TranslateMessage.restype = ctypes.wintypes.BOOL
+        user32.DispatchMessageW.argtypes = [ctypes.POINTER(ctypes.wintypes.MSG)]
+        user32.DispatchMessageW.restype = ctypes.c_ssize_t
+        user32.DefWindowProcW.argtypes = [
+            ctypes.wintypes.HWND, ctypes.wintypes.UINT,
+            ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM,
+        ]
+        user32.DefWindowProcW.restype = ctypes.c_ssize_t
+        user32.PostQuitMessage.argtypes = [ctypes.c_int]
+        user32.PostQuitMessage.restype = None
+        user32.MessageBeep.argtypes = [ctypes.c_uint]
+        user32.MessageBeep.restype = ctypes.wintypes.BOOL
+        user32.ShowWindow.argtypes = [ctypes.wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = ctypes.wintypes.BOOL
+        kernel32.GetModuleHandleW.argtypes = [ctypes.wintypes.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = ctypes.wintypes.HMODULE
+
+    def _measure_text_height(self, text, width, font):
+        if not text:
+            return int(20 * self._scale)
+        user32 = self.user32
+        gdi32 = ctypes.windll.gdi32
+        hdc = user32.GetDC(None)
+        if not hdc:
+            return int(140 * self._scale)
+        try:
+            old = gdi32.SelectObject(hdc, font)
+            rect = ctypes.wintypes.RECT(0, 0, max(1, int(width)), 0)
+            flags = DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL | DT_EXPANDTABS
+            user32.DrawTextW(hdc, str(text), -1, ctypes.byref(rect), flags)
+            if old:
+                gdi32.SelectObject(hdc, old)
+            return max(1, rect.bottom - rect.top)
+        finally:
+            user32.ReleaseDC(None, hdc)
+
+    def _build_controls(self, pad, button_h, button_w, gap, text_height):
+        client = ctypes.wintypes.RECT()
+        self.user32.GetClientRect(self.hwnd, ctypes.byref(client))
+        width = client.right
+        style = WS_CHILD | WS_VISIBLE
+        text = self.user32.CreateWindowExW(
+            0, "STATIC", self.message, style | SS_LEFT | SS_NOPREFIX,
+            pad, pad, max(1, width - pad * 2), text_height + int(4 * self._scale),
+            self.hwnd, 0, None, None,
+        )
+        button_y = client.bottom - pad - button_h
+        block_x = width - pad - button_w
+        allow_x = block_x - gap - button_w
+        self._allow_hwnd = self.user32.CreateWindowExW(
+            0, "BUTTON", self.labels.get("allow", ""),
+            style | WS_TABSTOP | BS_PUSHBUTTON,
+            allow_x, button_y, button_w, button_h,
+            self.hwnd, ID_ALLOW_BUTTON, None, None,
+        )
+        self._block_hwnd = self.user32.CreateWindowExW(
+            0, "BUTTON", self.labels.get("block", ""),
+            style | WS_TABSTOP | BS_DEFPUSHBUTTON,
+            block_x, button_y, button_w, button_h,
+            self.hwnd, ID_BLOCK_BUTTON, None, None,
+        )
+        if self.font_body:
+            for control in (text, self._allow_hwnd, self._block_hwnd):
+                if control:
+                    self.user32.SendMessageW(control, WM_SETFONT, self.font_body, 1)
+
+    def _pump(self):
+        msg = ctypes.wintypes.MSG()
+        while self.user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == WM_KEYDOWN:
+                if msg.wParam == VK_ESCAPE:
+                    self._finish("block")
+                    continue
+                if msg.wParam == VK_RETURN:
+                    focused = self.user32.GetFocus()
+                    self._finish("allow" if focused == self._allow_hwnd else "block")
+                    continue
+            if self.user32.IsDialogMessageW(self.hwnd, ctypes.byref(msg)):
+                continue
+            self.user32.TranslateMessage(ctypes.byref(msg))
+            self.user32.DispatchMessageW(ctypes.byref(msg))
+
+    def _finish(self, choice):
+        self.choice = "allow" if choice == "allow" else "block"
+        if self.hwnd:
+            self.user32.DestroyWindow(self.hwnd)
+
+    def wndproc(self, hwnd, msg, wparam, lparam):
+        if msg == WM_COMMAND:
+            command_id = wparam & 0xFFFF
+            if command_id in (ID_ALLOW_BUTTON, ID_BLOCK_BUTTON):
+                self._finish(self._choice_for_command(command_id))
+                return 0
+        elif msg == WM_CLOSE:
+            self._finish("block")
+            return 0
+        elif msg == WM_DESTROY:
+            self.user32.PostQuitMessage(0)
+            self.hwnd = None
+            return 0
+        return self.user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def run(self):
+        self._ensure_api()
+        instance = ctypes.windll.kernel32.GetModuleHandleW(None)
+        self._scale = self._dpi_scale()
+        scale = self._scale
+        pad = int(20 * scale)
+        button_h = int(34 * scale)
+        button_w = int(160 * scale)
+        gap = int(10 * scale)
+        width = int(480 * scale)
+        text_width = width - pad * 2
+        face = "Microsoft YaHei UI" if self.lang in ("simplified_switch", "traditional_switch") else "Segoe UI"
+        self.font_body = ctypes.windll.gdi32.CreateFontW(
+            -int(15 * scale), 0, 0, 0, 400, 0, 0, 0, 0,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, face,
+        )
+        if not self.font_body:
+            return "block"
+        try:
+            text_height = max(int(20 * scale), self._measure_text_height(self.message, text_width, self.font_body))
+            client_height = pad + text_height + int(4 * scale) + int(18 * scale) + button_h + pad
+            style = DIALOG_STYLE
+            frame = ctypes.wintypes.RECT(0, 0, width, client_height)
+            if self.user32.AdjustWindowRectEx(ctypes.byref(frame), style, False, WS_EX_TOPMOST):
+                window_width = frame.right - frame.left
+                window_height = frame.bottom - frame.top
+            else:
+                window_width, window_height = width, client_height
+            pos_x, pos_y = int(16 * scale), int(16 * scale)
+            work = ctypes.wintypes.RECT()
+            if self.user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(work), 0) and work.right > work.left:
+                pos_x = max(work.left, work.left + ((work.right - work.left) - window_width) // 2)
+                pos_y = max(work.top, work.top + ((work.bottom - work.top) - window_height) // 2)
+            self.wndproc_ref = WNDPROC_TYPE(self.wndproc)
+            window_class = WNDCLASSW()
+            window_class.lpfnWndProc = self.wndproc_ref
+            window_class.lpszClassName = self.class_name
+            window_class.hInstance = instance
+            window_class.hCursor = self.user32.LoadCursorW(None, ctypes.wintypes.LPCWSTR(32512))
+            window_class.hbrBackground = ctypes.wintypes.HBRUSH(COLOR_BTNFACE + 1)
+            ctypes.set_last_error(0)
+            atom = self.user32.RegisterClassW(ctypes.byref(window_class))
+            if not atom and ctypes.get_last_error() != ERROR_CLASS_ALREADY_EXISTS:
+                return "block"
+            try:
+                self.hwnd = self.user32.CreateWindowExW(
+                    WS_EX_TOPMOST, self.class_name, self.title, style,
+                    pos_x, pos_y, window_width, window_height,
+                    None, None, instance, None,
+                )
+                if not self.hwnd:
+                    return "block"
+                self._build_controls(pad, button_h, button_w, gap, text_height)
+                self.user32.SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+                self.user32.SetForegroundWindow(self.hwnd)
+                self.user32.MessageBeep(MB_ICONWARNING)
+                if self._block_hwnd:
+                    self.user32.SetFocus(self._block_hwnd)
+                self._pump()
+            finally:
+                if self.hwnd:
+                    self.user32.DestroyWindow(self.hwnd)
+                    self.hwnd = None
+                self.user32.UnregisterClassW(self.class_name, instance)
+            return self.choice
+        finally:
+            if self.font_body:
+                ctypes.windll.gdi32.DeleteObject(self.font_body)
+                self.font_body = None
 
 
 def ai_snapshot_view(request):
@@ -1325,6 +1704,82 @@ DIALOG_TEXTS.update({
         "spanish_switch": "Bloqueo combinado ({0})", "hindi_switch": "संयुक्त ब्लॉक ({0})",
         "arabic_switch": "حظر مشترك ({0})", "russian_switch": "Общая блокировка ({0})",
         "slovenian_switch": "Skupna blokada ({0})",
+    },
+})
+
+# 原生威胁弹窗(WebView2 不可用时的完整降级界面)新增文案:
+# 确认永久允许/处理中/失败原因与 AI 标题,均沿用前端 threat.js 已有多语言文本。
+DIALOG_TEXTS.update({
+    "native_ai_heading": {
+        "simplified_switch": "AI 建议", "traditional_switch": "AI 建議",
+        "english_switch": "AI suggestion", "japanese_switch": "AI の提案",
+        "korean_switch": "AI 제안", "french_switch": "Suggestion de l’IA",
+        "spanish_switch": "Sugerencia de la IA", "hindi_switch": "AI सुझाव",
+        "arabic_switch": "اقتراح الذكاء الاصطناعي", "russian_switch": "Совет ИИ",
+        "slovenian_switch": "Predlog AI",
+    },
+    "native_processing": {
+        "simplified_switch": "正在处理此决定，请勿重复提交。",
+        "traditional_switch": "正在處理此決定，請勿重複提交。",
+        "english_switch": "Processing this decision. Do not submit it again.",
+        "japanese_switch": "この決定を処理しています。重複して送信しないでください。",
+        "korean_switch": "이 결정을 처리하는 중입니다. 다시 제출하지 마세요.",
+        "french_switch": "Traitement de cette décision. Ne la soumettez pas à nouveau.",
+        "spanish_switch": "Procesando esta decisión. No la envíe de nuevo.",
+        "hindi_switch": "यह निर्णय संसाधित किया जा रहा है। इसे दोबारा सबमिट न करें।",
+        "arabic_switch": "جارٍ معالجة هذا القرار. لا تُرسله مرة أخرى.",
+        "russian_switch": "Решение обрабатывается. Не отправляйте его повторно.",
+        "slovenian_switch": "Odločitev se obdeluje. Ne pošiljajte je znova.",
+    },
+    "native_confirm_prompt": {
+        "simplified_switch": "确认永久允许？", "traditional_switch": "確認永久允許？",
+        "english_switch": "Confirm always allow?", "japanese_switch": "常に許可を確認しますか？",
+        "korean_switch": "항상 허용할까요?", "french_switch": "Confirmer l’autorisation permanente ?",
+        "spanish_switch": "¿Confirmar permiso permanente?", "hindi_switch": "स्थायी अनुमति की पुष्टि करें?",
+        "arabic_switch": "تأكيد السماح الدائم؟", "russian_switch": "Подтвердить постоянное разрешение?",
+        "slovenian_switch": "Potrdi trajno dovoljenje?",
+    },
+    "native_confirm_permanent": {
+        "simplified_switch": '仅记住此防护、此完整路径、此 SHA-256 文件内容、此检测结果和此目标。文件变化后重新询问；不会放行目录或关闭扫描。可在设置中清除。确认后会请求管理员权限（UAC），请在弹窗中点「是」。确认永久允许？',
+        "traditional_switch": '僅記住此防護、此完整路徑、此 SHA-256 檔案內容、此偵測結果與此目標。檔案變更後重新詢問；不放行目錄或關閉掃描。可在設定中清除。確認後會請求管理員權限（UAC），請在彈窗中點「是」。確認永久允許？',
+        "english_switch": 'Remember only this protection, exact path, SHA-256 content, detection and target. Changed files will prompt again. Scanning stays enabled. Clear rules in Settings. Confirming asks for administrator rights (UAC) — choose "Yes" in the prompt. Always allow?',
+        "japanese_switch": 'この保護・完全なパス・SHA-256内容・検出・対象のみ記憶します。ファイルが変われば再確認します。ディレクトリの許可やスキャン停止はしません。設定で削除できます。確認すると管理者権限（UAC）を求められます。ダイアログで「はい」を選んでください。常に許可しますか？',
+        "korean_switch": '이 보호, 전체 경로, SHA-256 내용, 탐지, 대상만 기억합니다. 파일이 변경되면 다시 묻습니다. 디렉터리 허용이나 검사 중지는 하지 않습니다. 설정에서 삭제할 수 있습니다. 확인하면 관리자 권한(UAC)을 요청합니다. 대화상자에서 "예"를 선택하세요. 항상 허용할까요?',
+        "french_switch": 'Seuls cette protection, ce chemin exact, ce contenu SHA-256, cette détection et cette cible sont mémorisés. Les fichiers modifiés redemanderont. Aucun dossier autorisé, scan jamais désactivé. Supprimable dans les réglages. La confirmation demande les droits administrateur (UAC) : choisissez « Oui ». Toujours autoriser ?',
+        "spanish_switch": 'Solo se recuerdan esta protección, esta ruta exacta, este contenido SHA-256, esta detección y este destino. Los archivos modificados volverán a preguntar. No se permiten directorios ni se desactiva el análisis. Se puede borrar en Ajustes. Al confirmar se pedirán permisos de administrador (UAC): elija «Sí». ¿Permitir siempre?',
+        "hindi_switch": 'केवल यह सुरक्षा, पूर्ण पथ, SHA-256 सामग्री, पहचान और लक्ष्य याद रखा जाता है। फ़ाइल बदलने पर फिर पूछा जाएगा; निर्देशिका अनुमति या स्कैन बंद करना नहीं। सेटिंग में साफ़ किया जा सकता है। पुष्टि करने पर व्यवस्थापक अधिकार (UAC) मांगे जाएंगे, संवाद में "हाँ" चुनें। सदा अनुमति दें?',
+        "arabic_switch": 'يُحفظ فقط هذه الحماية والمسار الكامل ومحتوى SHA-256 والكشف والهدف. الملفات المتغيرة ستُسأل من جديد؛ لن يُسمح بمجلد ولن يتوقف الفحص. يمكن حذفه من الإعدادات. عند التأكيد ستُطلب صلاحيات المسؤول (UAC)، اختر "نعم". السماح دائماً؟',
+        "russian_switch": 'Запоминаются только эта защита, точный путь, содержимое SHA-256, детект и цель. Изменённый файл спросит снова; каталоги не разрешаются, сканирование не отключается. Можно удалить в настройках. При подтверждении потребуются права администратора (UAC) — выберите «Да». Всегда разрешать?',
+        "slovenian_switch": 'Zapomni se samo ta zaščita, celotna pot, vsebina SHA-256, zaznanje in cilj. Spremenjena datoteka bo vprašala znova; mape niso dovoljene, pregled ostaja vklopljen. Lze izbrisati v nastavitvah. Ob potrditvi bodo zahtevane skrbniške pravice (UAC) — izberite »Da«. Vedno dovoli?',
+    },
+    "native_confirm_accept": {
+        "simplified_switch": "确认永久允许", "traditional_switch": "確認永久允許",
+        "english_switch": "Confirm always allow", "japanese_switch": "常に許可を確認",
+        "korean_switch": "항상 허용 확인", "french_switch": "Confirmer l’autorisation",
+        "spanish_switch": "Confirmar permiso", "hindi_switch": "सदा अनुमति की पुष्टि करें",
+        "arabic_switch": "تأكيد السماح الدائم", "russian_switch": "Подтвердить разрешение",
+        "slovenian_switch": "Potrdi vedno dovoli",
+    },
+    "native_confirm_cancel": {
+        "simplified_switch": "取消", "traditional_switch": "取消",
+        "english_switch": "Cancel", "japanese_switch": "キャンセル",
+        "korean_switch": "취소", "french_switch": "Annuler",
+        "spanish_switch": "Cancelar", "hindi_switch": "रद्द करें",
+        "arabic_switch": "إلغاء", "russian_switch": "Отмена",
+        "slovenian_switch": "Prekliči",
+    },
+    "native_decision_failed": {
+        "simplified_switch": "文件身份无法验证、已经变化或保存失败；未新增允许规则，请重新处理。",
+        "traditional_switch": "無法驗證檔案身分、檔案已變更或儲存失敗；未新增允許規則。",
+        "english_switch": "File identity changed, could not be verified, or saving failed. No allow rule added.",
+        "japanese_switch": "ファイルの身元を検証できないか、変更または保存に失敗しました。許可ルールは追加されていません。",
+        "korean_switch": "파일 신원을 확인할 수 없거나 변경·저장에 실패했습니다. 허용 규칙이 추가되지 않았습니다.",
+        "french_switch": "Identité du fichier invérifiable, modifiée ou échec d’enregistrement ; aucune règle ajoutée.",
+        "spanish_switch": "No se pudo verificar la identidad del archivo, cambió o falló el guardado; no se añadió regla.",
+        "hindi_switch": "फ़ाइल पहचान सत्यापित नहीं हो सकी, बदल गई या सहेजने में विफल; कोई अनुमति नियम नहीं जोड़ा गया।",
+        "arabic_switch": "تعذّر التحقق من هوية الملف أو تغيّر أو فشل الحفظ؛ لم تُضَف قاعدة سماح.",
+        "russian_switch": "Не удалось проверить подлинность файла, он изменён или сохранение не удалось; правило не добавлено.",
+        "slovenian_switch": "Identitete datoteke ni bilo mogoče preveriti, je spremenjena ali shranjevanje ni uspelo; pravilo ni dodano.",
     },
 })
 
@@ -2046,6 +2501,1031 @@ class _WebThreatDialogSession:
             _polish_threat_window_hwnd(ctypes.c_void_p(hwnd))
 
 
+# ---- 原生威胁弹窗(WebView2 不可用时的完整降级界面) ----
+WS_MINIMIZEBOX = 0x00020000
+WS_GROUP = 0x00020000
+WS_BORDER = 0x00800000
+ES_AUTOHSCROLL = 0x0080
+ES_NOHIDESEL = 0x0100
+BS_AUTORADIOBUTTON = 0x0009
+BM_GETCHECK = 0x00F0
+BM_SETCHECK = 0x00F1
+SW_HIDE = 0
+SW_SHOW = 5
+SW_MINIMIZE = 6
+SW_RESTORE = 9
+
+ID_NATIVE_ALLOW = 2101
+ID_NATIVE_BLOCK = 2102
+ID_NATIVE_FP = 2103
+NATIVE_MODE_IDS = {"permanent": 2111, "temp": 2112, "once": 2113}
+NATIVE_MODE_BY_ID = {value: key for key, value in NATIVE_MODE_IDS.items()}
+ID_NATIVE_TIMER = 7
+
+FP_SCOPE_IDS = {"file_rule": 2201, "file": 2202, "signer": 2203}
+ID_FP_REASON_BASE = 2210
+ID_FP_NOTE = 2230
+ID_FP_SUBMIT = 2231
+ID_FP_CANCEL = 2232
+
+
+def _normalize_native_event_text(raw):
+    """与前端 threat.js 的 normalizeEventText 同规:还原字面量 \\n,压掉连续空行。"""
+    text = str(raw or "").replace("\\n", "\n")
+    while "\n\n\n" in text:
+        text = text.replace("\n\n\n", "\n\n")
+    return text.strip()
+
+
+class _NativeFalsePositiveDialog:
+    """原生误报表单:范围(规则/文件/签名者)、原因、可选举报备注。
+
+    网页版用单选框 + 下拉框 + 输入框;这里全部用标准 BUTTON/EDIT 实现,
+    不依赖 WebView2 与 ComCtl32。取消/关闭/Esc 返回 None(不提交)。
+    """
+
+    _class_counter = 0
+    WIDTH = 560
+
+    def __init__(self, identity, view, lang=""):
+        self.identity = str(identity or "")
+        self.view = view if isinstance(view, dict) else {}
+        self.lang = lang or ""
+        self.result = None
+        self.hwnd = None
+        self.wndproc_ref = None
+        self._scale = 1.0
+        self._fonts = []
+        self._class_name = ""
+        self._scope_controls = []
+        self._reason_controls = []
+        self._note_hwnd = None
+        _NativeFalsePositiveDialog._class_counter += 1
+        self._class_name = f"PYAS_NativeFP_{_NativeFalsePositiveDialog._class_counter}"
+
+    @property
+    def user32(self):
+        return ctypes.windll.user32
+
+    def _dpi_scale(self):
+        try:
+            get_dpi = getattr(self.user32, "GetDpiForSystem", None)
+            if get_dpi:
+                return (get_dpi() or 96) / 96.0
+        except Exception:
+            log_exception("PYAS_Dialog._NativeFalsePositiveDialog._dpi_scale")
+        return 1.0
+
+    def _ensure_api(self):
+        user32 = self.user32
+        gdi32 = ctypes.windll.gdi32
+        kernel32 = ctypes.windll.kernel32
+        user32.GetDC.argtypes = [ctypes.wintypes.HWND]
+        user32.GetDC.restype = ctypes.c_void_p
+        user32.ReleaseDC.argtypes = [ctypes.wintypes.HWND, ctypes.c_void_p]
+        user32.ReleaseDC.restype = ctypes.c_int
+        user32.DrawTextW.argtypes = [
+            ctypes.c_void_p, ctypes.wintypes.LPCWSTR, ctypes.c_int,
+            ctypes.POINTER(ctypes.wintypes.RECT), ctypes.c_uint,
+        ]
+        user32.DrawTextW.restype = ctypes.c_int
+        gdi32.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        gdi32.SelectObject.restype = ctypes.c_void_p
+        gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
+        gdi32.DeleteObject.restype = ctypes.wintypes.BOOL
+        gdi32.CreateFontW.argtypes = [ctypes.c_int] * 5 + [ctypes.c_uint] * 8 + [ctypes.wintypes.LPCWSTR]
+        gdi32.CreateFontW.restype = ctypes.c_void_p
+        user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+        user32.RegisterClassW.restype = ctypes.wintypes.WORD
+        user32.UnregisterClassW.argtypes = [ctypes.wintypes.LPCWSTR, ctypes.wintypes.HINSTANCE]
+        user32.UnregisterClassW.restype = ctypes.wintypes.BOOL
+        user32.LoadCursorW.argtypes = [ctypes.wintypes.HINSTANCE, ctypes.wintypes.LPCWSTR]
+        user32.LoadCursorW.restype = ctypes.c_void_p
+        user32.CreateWindowExW.argtypes = [
+            ctypes.wintypes.DWORD, ctypes.wintypes.LPCWSTR, ctypes.wintypes.LPCWSTR,
+            ctypes.wintypes.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.wintypes.HWND, ctypes.wintypes.HMENU, ctypes.wintypes.HINSTANCE,
+            ctypes.c_void_p,
+        ]
+        user32.CreateWindowExW.restype = ctypes.wintypes.HWND
+        user32.DestroyWindow.argtypes = [ctypes.wintypes.HWND]
+        user32.DestroyWindow.restype = ctypes.wintypes.BOOL
+        user32.GetClientRect.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.RECT)]
+        user32.GetClientRect.restype = ctypes.wintypes.BOOL
+        user32.AdjustWindowRectEx.argtypes = [
+            ctypes.POINTER(ctypes.wintypes.RECT), ctypes.wintypes.DWORD,
+            ctypes.wintypes.BOOL, ctypes.wintypes.DWORD,
+        ]
+        user32.AdjustWindowRectEx.restype = ctypes.wintypes.BOOL
+        user32.SystemParametersInfoW.argtypes = [
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint,
+        ]
+        user32.SystemParametersInfoW.restype = ctypes.wintypes.BOOL
+        user32.SetWindowPos.argtypes = [
+            ctypes.wintypes.HWND, ctypes.wintypes.HWND, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint,
+        ]
+        user32.SetWindowPos.restype = ctypes.wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [ctypes.wintypes.HWND]
+        user32.SetForegroundWindow.restype = ctypes.wintypes.BOOL
+        user32.SetFocus.argtypes = [ctypes.wintypes.HWND]
+        user32.SetFocus.restype = ctypes.wintypes.HWND
+        user32.SendMessageW.argtypes = [
+            ctypes.wintypes.HWND, ctypes.wintypes.UINT,
+            ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM,
+        ]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+        user32.GetWindowTextW.argtypes = [
+            ctypes.wintypes.HWND, ctypes.POINTER(ctypes.c_wchar), ctypes.c_int,
+        ]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetMessageW.argtypes = [
+            ctypes.POINTER(ctypes.wintypes.MSG), ctypes.wintypes.HWND,
+            ctypes.c_uint, ctypes.c_uint,
+        ]
+        user32.GetMessageW.restype = ctypes.wintypes.BOOL
+        user32.IsDialogMessageW.argtypes = [
+            ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.MSG),
+        ]
+        user32.IsDialogMessageW.restype = ctypes.wintypes.BOOL
+        user32.TranslateMessage.argtypes = [ctypes.POINTER(ctypes.wintypes.MSG)]
+        user32.TranslateMessage.restype = ctypes.wintypes.BOOL
+        user32.DispatchMessageW.argtypes = [ctypes.POINTER(ctypes.wintypes.MSG)]
+        user32.DispatchMessageW.restype = ctypes.c_ssize_t
+        user32.DefWindowProcW.argtypes = [
+            ctypes.wintypes.HWND, ctypes.wintypes.UINT,
+            ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM,
+        ]
+        user32.DefWindowProcW.restype = ctypes.c_ssize_t
+        user32.PostQuitMessage.argtypes = [ctypes.c_int]
+        user32.PostQuitMessage.restype = None
+        user32.MessageBeep.argtypes = [ctypes.c_uint]
+        user32.MessageBeep.restype = ctypes.wintypes.BOOL
+        user32.ShowWindow.argtypes = [ctypes.wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = ctypes.wintypes.BOOL
+        kernel32.GetModuleHandleW.argtypes = [ctypes.wintypes.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = ctypes.wintypes.HMODULE
+
+    def _font(self, size, weight=400):
+        face = "Microsoft YaHei UI" if self.lang in ("simplified_switch", "traditional_switch") else "Segoe UI"
+        handle = ctypes.windll.gdi32.CreateFontW(
+            -int(size), 0, 0, 0, weight, 0, 0, 0, 0,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, face,
+        )
+        if handle:
+            self._fonts.append(handle)
+        return handle
+
+    def _add_control(self, parent, class_name, text, style, x, y, width, height, cid=0, font=None):
+        control = self.user32.CreateWindowExW(
+            0, class_name, str(text or ""),
+            WS_CHILD | WS_VISIBLE | style,
+            int(x), int(y), max(1, int(width)), max(1, int(height)),
+            parent, cid, None, None,
+        )
+        if control and font:
+            self.user32.SendMessageW(control, WM_SETFONT, font, 1)
+        return control
+
+    def _window_text(self, hwnd, limit=1024):
+        if not hwnd:
+            return ""
+        buffer = ctypes.create_unicode_buffer(limit)
+        self.user32.GetWindowTextW(hwnd, buffer, limit)
+        return buffer.value
+
+    def _collect(self):
+        scope = "file_rule"
+        for key, hwnd in self._scope_controls:
+            if self.user32.SendMessageW(hwnd, BM_GETCHECK, 0, 0) == 1:
+                scope = key
+                break
+        reason = "other"
+        for key, hwnd in self._reason_controls:
+            if self.user32.SendMessageW(hwnd, BM_GETCHECK, 0, 0) == 1:
+                reason = key
+                break
+        note = self._window_text(self._note_hwnd).strip()
+        return scope, reason, note
+
+    def _finish(self, submit=False):
+        if submit:
+            self.result = self._collect()
+        else:
+            self.result = None
+        if self.hwnd:
+            self.user32.DestroyWindow(self.hwnd)
+
+    def wndproc(self, hwnd, msg, wparam, lparam):
+        if msg == WM_COMMAND:
+            command_id = wparam & 0xFFFF
+            if command_id == ID_FP_SUBMIT:
+                self._finish(submit=True)
+                return 0
+            if command_id == ID_FP_CANCEL:
+                self._finish(submit=False)
+                return 0
+        elif msg == WM_CLOSE:
+            self._finish(submit=False)
+            return 0
+        elif msg == WM_DESTROY:
+            self.user32.PostQuitMessage(0)
+            self.hwnd = None
+            return 0
+        return self.user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def run(self):
+        self._ensure_api()
+        user32 = self.user32
+        instance = ctypes.windll.kernel32.GetModuleHandleW(None)
+        scale = self._dpi_scale()
+        self._scale = scale
+        view = self.view
+        scopes = [("file_rule", view.get("scope_this", ""))]
+        scopes.append(("file", view.get("scope_file", "")))
+        if view.get("scope_signer"):
+            scopes.append(("signer", view.get("scope_signer")))
+        reasons = [(str(item[0]), str(item[1])) for item in (view.get("reasons") or [])
+                   if isinstance(item, (list, tuple)) and len(item) >= 2]
+        if not reasons:
+            reasons = [("other", str(loc_dialog_text(self.lang, "fp_reason_other")))]
+
+        pad = int(16 * scale)
+        width = int(_NativeFalsePositiveDialog.WIDTH * scale)
+        identity_h = int(66 * scale)
+        scope_h = int(24 * scale)
+        reason_label_h = int(18 * scale)
+        reason_h = int(24 * scale)
+        note_label_h = int(18 * scale)
+        note_h = int(26 * scale)
+        button_h = int(34 * scale)
+        gap = int(8 * scale)
+        height = (pad + identity_h + gap + len(scopes) * scope_h + gap + reason_label_h
+                  + len(reasons) * reason_h + gap + note_label_h + note_h + gap + button_h + pad)
+        work = ctypes.wintypes.RECT()
+        work_w = work_h = 0
+        if user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(work), 0) and work.right > work.left:
+            work_w = work.right - work.left
+            work_h = work.bottom - work.top
+        if work_w > 0:
+            width = min(width, max(int(360 * scale), work_w - int(32 * scale)))
+        if work_h > 0:
+            height = min(height, max(int(260 * scale), work_h - int(32 * scale)))
+
+        font_body = self._font(int(14 * scale))
+        font_small = self._font(int(13 * scale))
+        if font_body:
+            font_small = font_small or font_body
+            style = DIALOG_STYLE
+            frame = ctypes.wintypes.RECT(0, 0, width, height)
+            if user32.AdjustWindowRectEx(ctypes.byref(frame), style, False, WS_EX_TOPMOST):
+                window_width, window_height = frame.right - frame.left, frame.bottom - frame.top
+            else:
+                window_width, window_height = width, height
+            pos_x = int(16 * scale)
+            pos_y = int(16 * scale)
+            if work_w > 0:
+                pos_x = max(work.left, work.left + (work_w - window_width) // 2)
+                pos_y = max(work.top, work.top + (work_h - window_height) // 2)
+            self.wndproc_ref = WNDPROC_TYPE(self.wndproc)
+            window_class = WNDCLASSW()
+            window_class.lpfnWndProc = self.wndproc_ref
+            window_class.lpszClassName = self._class_name
+            window_class.hInstance = instance
+            window_class.hCursor = user32.LoadCursorW(None, ctypes.wintypes.LPCWSTR(32512))
+            window_class.hbrBackground = ctypes.wintypes.HBRUSH(COLOR_BTNFACE + 1)
+            ctypes.set_last_error(0)
+            atom = user32.RegisterClassW(ctypes.byref(window_class))
+            if not atom and ctypes.get_last_error() != ERROR_CLASS_ALREADY_EXISTS:
+                for font in self._fonts:
+                    if font:
+                        ctypes.windll.gdi32.DeleteObject(font)
+                self._fonts = []
+                return None
+            try:
+                title = str(view.get("button") or "PYAS")
+                self.hwnd = user32.CreateWindowExW(
+                    WS_EX_TOPMOST, self._class_name, title, style,
+                    pos_x, pos_y, window_width, window_height,
+                    None, None, instance, None,
+                )
+                if not self.hwnd:
+                    return None
+                content_w = width - pad * 2
+                y = pad
+                identity = self._add_control(
+                    self.hwnd, "EDIT", self.identity,
+                    WS_BORDER | WS_VSCROLL | WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_NOHIDESEL,
+                    pad, y, content_w, identity_h, 0, font_small,
+                )
+                y += identity_h + gap
+                for index, (key, label) in enumerate(scopes):
+                    scope_style = BS_AUTORADIOBUTTON | WS_TABSTOP | (WS_GROUP if index == 0 else 0)
+                    control = self._add_control(
+                        self.hwnd, "BUTTON", label, scope_style,
+                        pad, y, content_w, scope_h,
+                        FP_SCOPE_IDS.get(key, 2290 + index), font_body,
+                    )
+                    self._scope_controls.append((key, control))
+                    y += scope_h
+                for key, control in self._scope_controls:
+                    if key == "file_rule" and control:
+                        user32.SendMessageW(control, BM_SETCHECK, 1, 0)
+                y += gap
+                self._add_control(
+                    self.hwnd, "STATIC", view.get("reason", ""),
+                    SS_LEFT | SS_NOPREFIX, pad, y, content_w, reason_label_h, 0, font_body,
+                )
+                y += reason_label_h
+                for index, (key, label) in enumerate(reasons):
+                    reason_style = BS_AUTORADIOBUTTON | WS_TABSTOP | (WS_GROUP if index == 0 else 0)
+                    control = self._add_control(
+                        self.hwnd, "BUTTON", label, reason_style,
+                        pad, y, content_w, reason_h,
+                        ID_FP_REASON_BASE + index, font_body,
+                    )
+                    self._reason_controls.append((key, control))
+                    y += reason_h
+                if self._reason_controls and self._reason_controls[0][1]:
+                    user32.SendMessageW(self._reason_controls[0][1], BM_SETCHECK, 1, 0)
+                y += gap
+                self._add_control(
+                    self.hwnd, "STATIC", view.get("note", ""),
+                    SS_LEFT | SS_NOPREFIX, pad, y, content_w, note_label_h, 0, font_body,
+                )
+                y += note_label_h
+                self._note_hwnd = self._add_control(
+                    self.hwnd, "EDIT", "",
+                    WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, pad, y, content_w, note_h, ID_FP_NOTE, font_body,
+                )
+                button_y = height - pad - button_h
+                button_w = int(140 * scale)
+                self._add_control(
+                    self.hwnd, "BUTTON", view.get("cancel", ""),
+                    BS_PUSHBUTTON | WS_TABSTOP,
+                    width - pad - button_w, button_y, button_w, button_h, ID_FP_CANCEL, font_body,
+                )
+                self._add_control(
+                    self.hwnd, "BUTTON", view.get("submit", ""),
+                    BS_DEFPUSHBUTTON | WS_TABSTOP,
+                    width - pad - button_w * 2 - gap, button_y, button_w, button_h, ID_FP_SUBMIT, font_body,
+                )
+                user32.SetWindowPos(
+                    self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                )
+                user32.SetForegroundWindow(self.hwnd)
+                user32.MessageBeep(MB_ICONWARNING)
+                if self._note_hwnd:
+                    user32.SetFocus(self._note_hwnd)
+                msg = ctypes.wintypes.MSG()
+                while self.hwnd and user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                    if msg.message == WM_KEYDOWN and msg.wParam == VK_ESCAPE:
+                        self._finish(submit=False)
+                        continue
+                    if user32.IsDialogMessageW(self.hwnd, ctypes.byref(msg)):
+                        continue
+                    user32.TranslateMessage(ctypes.byref(msg))
+                    user32.DispatchMessageW(ctypes.byref(msg))
+                return self.result
+            finally:
+                if self.hwnd:
+                    user32.DestroyWindow(self.hwnd)
+                    self.hwnd = None
+                for font in self._fonts:
+                    if font:
+                        try:
+                            ctypes.windll.gdi32.DeleteObject(font)
+                        except Exception:
+                            pass
+                self._fonts = []
+                user32.UnregisterClassW(self._class_name, instance)
+        return None
+
+
+class _NativeThreatDialogSession:
+    """原生威胁弹窗会话:WebView2 三连失败后的完整裁决界面。
+
+    与 _WebThreatDialogSession 同构(同一队列、同一 _WebDecisionAPI),但窗口与
+    控件全部是标准 Win32 子控件(STATIC/EDIT/BUTTON),不依赖 WebView2、pywebview
+    或 ComCtl32。支持倒计时与 AI 结论、三档记住(永久/临时/仅本次)、永久允许
+    二次确认、误报反馈、队列切换;任何异常都交回 _ThreatPromptQueue 的 fail-closed。
+    """
+
+    _class_counter = 0
+    WIDTH = 660
+    HEIGHT = 620
+
+    def __init__(self, lang, title, message, timeout, countdown_formatter, queue, owner):
+        self.lang = str(lang or "")
+        self.title = str(title or "PYAS")
+        self.message = str(message or "")
+        self.timeout = max(1, int(timeout)) if timeout is not None else None
+        self.countdown_formatter = countdown_formatter
+        self.queue = queue
+        self.owner = owner
+        self.window = self
+        self.hwnd = None
+        self.ready = threading.Event()
+        self.destroying = False
+        self.decision_error = False
+        self.api = _WebDecisionAPI(self)
+        self._last_active_at = time.monotonic()
+        self._scale = 1.0
+        self._fonts = []
+        self._controls = {}
+        self._texts = {}
+        self._mode = "once"
+        self._current_id = None
+        self._current_snapshot = None
+        self._confirm_id = None
+        self._busy = False
+        self._closing = False
+        self.wndproc_ref = None
+        _NativeThreatDialogSession._class_counter += 1
+        self.class_name = f"PYAS_NativeThreat_{_NativeThreatDialogSession._class_counter}"
+
+    @property
+    def user32(self):
+        return ctypes.windll.user32
+
+    def hide(self):
+        if self.hwnd:
+            self.user32.ShowWindow(self.hwnd, SW_HIDE)
+
+    def minimize(self):
+        if self.hwnd:
+            self.user32.ShowWindow(self.hwnd, SW_MINIMIZE)
+
+    def post_message(self, message):
+        if self.hwnd:
+            self.user32.PostMessageW(self.hwnd, message, 0, 0)
+
+    def _dpi_scale(self):
+        try:
+            get_dpi = getattr(self.user32, "GetDpiForSystem", None)
+            if get_dpi:
+                return (get_dpi() or 96) / 96.0
+        except Exception:
+            log_exception("PYAS_Dialog._NativeThreatDialogSession._dpi_scale")
+        return 1.0
+
+    def _ensure_api(self):
+        user32 = self.user32
+        gdi32 = ctypes.windll.gdi32
+        kernel32 = ctypes.windll.kernel32
+        gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
+        gdi32.DeleteObject.restype = ctypes.wintypes.BOOL
+        gdi32.CreateFontW.argtypes = [ctypes.c_int] * 5 + [ctypes.c_uint] * 8 + [ctypes.wintypes.LPCWSTR]
+        gdi32.CreateFontW.restype = ctypes.c_void_p
+        user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+        user32.RegisterClassW.restype = ctypes.wintypes.WORD
+        user32.UnregisterClassW.argtypes = [ctypes.wintypes.LPCWSTR, ctypes.wintypes.HINSTANCE]
+        user32.UnregisterClassW.restype = ctypes.wintypes.BOOL
+        user32.LoadCursorW.argtypes = [ctypes.wintypes.HINSTANCE, ctypes.wintypes.LPCWSTR]
+        user32.LoadCursorW.restype = ctypes.c_void_p
+        user32.CreateWindowExW.argtypes = [
+            ctypes.wintypes.DWORD, ctypes.wintypes.LPCWSTR, ctypes.wintypes.LPCWSTR,
+            ctypes.wintypes.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.wintypes.HWND, ctypes.wintypes.HMENU, ctypes.wintypes.HINSTANCE,
+            ctypes.c_void_p,
+        ]
+        user32.CreateWindowExW.restype = ctypes.wintypes.HWND
+        user32.DestroyWindow.argtypes = [ctypes.wintypes.HWND]
+        user32.DestroyWindow.restype = ctypes.wintypes.BOOL
+        user32.GetClientRect.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.RECT)]
+        user32.GetClientRect.restype = ctypes.wintypes.BOOL
+        user32.AdjustWindowRectEx.argtypes = [
+            ctypes.POINTER(ctypes.wintypes.RECT), ctypes.wintypes.DWORD,
+            ctypes.wintypes.BOOL, ctypes.wintypes.DWORD,
+        ]
+        user32.AdjustWindowRectEx.restype = ctypes.wintypes.BOOL
+        user32.SystemParametersInfoW.argtypes = [
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint,
+        ]
+        user32.SystemParametersInfoW.restype = ctypes.wintypes.BOOL
+        user32.SetWindowPos.argtypes = [
+            ctypes.wintypes.HWND, ctypes.wintypes.HWND, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint,
+        ]
+        user32.SetWindowPos.restype = ctypes.wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [ctypes.wintypes.HWND]
+        user32.SetForegroundWindow.restype = ctypes.wintypes.BOOL
+        user32.SetFocus.argtypes = [ctypes.wintypes.HWND]
+        user32.SetFocus.restype = ctypes.wintypes.HWND
+        user32.SendMessageW.argtypes = [
+            ctypes.wintypes.HWND, ctypes.wintypes.UINT,
+            ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM,
+        ]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+        user32.SetWindowTextW.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.LPCWSTR]
+        user32.SetWindowTextW.restype = ctypes.wintypes.BOOL
+        user32.EnableWindow.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.BOOL]
+        user32.EnableWindow.restype = ctypes.wintypes.BOOL
+        user32.GetMessageW.argtypes = [
+            ctypes.POINTER(ctypes.wintypes.MSG), ctypes.wintypes.HWND,
+            ctypes.c_uint, ctypes.c_uint,
+        ]
+        user32.GetMessageW.restype = ctypes.wintypes.BOOL
+        user32.IsDialogMessageW.argtypes = [
+            ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.MSG),
+        ]
+        user32.IsDialogMessageW.restype = ctypes.wintypes.BOOL
+        user32.TranslateMessage.argtypes = [ctypes.POINTER(ctypes.wintypes.MSG)]
+        user32.TranslateMessage.restype = ctypes.wintypes.BOOL
+        user32.DispatchMessageW.argtypes = [ctypes.POINTER(ctypes.wintypes.MSG)]
+        user32.DispatchMessageW.restype = ctypes.c_ssize_t
+        user32.DefWindowProcW.argtypes = [
+            ctypes.wintypes.HWND, ctypes.wintypes.UINT,
+            ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM,
+        ]
+        user32.DefWindowProcW.restype = ctypes.c_ssize_t
+        user32.PostQuitMessage.argtypes = [ctypes.c_int]
+        user32.PostQuitMessage.restype = None
+        user32.MessageBeep.argtypes = [ctypes.c_uint]
+        user32.MessageBeep.restype = ctypes.wintypes.BOOL
+        user32.ShowWindow.argtypes = [ctypes.wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = ctypes.wintypes.BOOL
+        user32.SetTimer.argtypes = [
+            ctypes.wintypes.HWND, ctypes.c_size_t, ctypes.c_uint, ctypes.c_void_p,
+        ]
+        user32.SetTimer.restype = ctypes.c_size_t
+        user32.KillTimer.argtypes = [ctypes.wintypes.HWND, ctypes.c_size_t]
+        user32.KillTimer.restype = ctypes.wintypes.BOOL
+        user32.PostMessageW.argtypes = [
+            ctypes.wintypes.HWND, ctypes.wintypes.UINT,
+            ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM,
+        ]
+        user32.PostMessageW.restype = ctypes.wintypes.BOOL
+        user32.GetWindowTextW.argtypes = [
+            ctypes.wintypes.HWND, ctypes.POINTER(ctypes.c_wchar), ctypes.c_int,
+        ]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        kernel32.GetModuleHandleW.argtypes = [ctypes.wintypes.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = ctypes.wintypes.HMODULE
+
+    def _font(self, size, weight=400):
+        face = "Microsoft YaHei UI" if self.lang in ("simplified_switch", "traditional_switch") else "Segoe UI"
+        handle = ctypes.windll.gdi32.CreateFontW(
+            -int(size), 0, 0, 0, weight, 0, 0, 0, 0,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE, face,
+        )
+        if handle:
+            self._fonts.append(handle)
+        return handle
+
+    def _add_control(self, key, class_name, style, x, y, width, height, cid=0, font=None, text=""):
+        control = self.user32.CreateWindowExW(
+            0, class_name, str(text or ""),
+            WS_CHILD | WS_VISIBLE | style,
+            int(x), int(y), max(1, int(width)), max(1, int(height)),
+            self.hwnd, cid, None, None,
+        )
+        if control and font:
+            self.user32.SendMessageW(control, WM_SETFONT, font, 1)
+        if key:
+            self._controls[key] = control
+        return control
+
+    def _set_text(self, key, text):
+        text = str(text or "")
+        if self._texts.get(key) == text:
+            return
+        self._texts[key] = text
+        control = self._controls.get(key)
+        if control:
+            self.user32.SetWindowTextW(control, text)
+
+    def _enable(self, key, enabled):
+        control = self._controls.get(key)
+        if control:
+            self.user32.EnableWindow(control, 1 if enabled else 0)
+
+    def _build_controls(self, width, height, scale):
+        pad = int(16 * scale)
+        gap = int(8 * scale)
+        title_h = int(26 * scale)
+        summary_h = int(40 * scale)
+        radio_h = int(24 * scale)
+        status_h = int(22 * scale)
+        button_h = int(36 * scale)
+        button_w = int(176 * scale)
+        fp_h = int(28 * scale)
+
+        font_title = self._font(int(17 * scale), FW_BOLD)
+        font_body = self._font(int(14 * scale))
+        font_small = self._font(int(13 * scale))
+
+        y = pad
+        self._add_control(
+            "title", "STATIC", SS_LEFT | SS_NOPREFIX, pad, y, width - pad * 2, title_h,
+            0, font_title, self.title,
+        )
+        y += title_h + int(2 * scale)
+        self._add_control(
+            "summary", "STATIC", SS_LEFT | SS_NOPREFIX, pad, y, width - pad * 2, summary_h,
+            0, font_small, "",
+        )
+        y += summary_h + gap
+
+        buttons_y = height - pad - button_h
+        status_y = buttons_y - int(6 * scale) - status_h
+        radio_y = status_y - gap - radio_h
+        body_y = y
+        body_h = max(int(120 * scale), radio_y - gap - body_y)
+        self._add_control(
+            "body", "EDIT",
+            WS_BORDER | WS_VSCROLL | WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_NOHIDESEL,
+            pad, body_y, width - pad * 2, body_h, 0, font_body, "",
+        )
+        # 三档记住:默认「仅本次」,没有可锚定身份时只允许「仅本次」
+        col_w = (width - pad * 2) // 3
+        for index, mode in enumerate(("permanent", "temp", "once")):
+            style = BS_AUTORADIOBUTTON | WS_TABSTOP | (WS_GROUP if index == 0 else 0)
+            control = self._add_control(
+                "", "BUTTON", style, pad + index * col_w, radio_y, col_w, radio_h,
+                NATIVE_MODE_IDS[mode], font_body, "",
+            )
+            self._controls[f"mode_{mode}"] = control
+        self.user32.SendMessageW(self._controls["mode_once"], BM_SETCHECK, 1, 0)
+
+        self._add_control(
+            "status", "STATIC", SS_LEFT | SS_NOPREFIX, pad, status_y, width - pad * 2, status_h,
+            0, font_small, "",
+        )
+        block_x = width - pad - button_w
+        allow_x = block_x - gap - button_w
+        self._add_control(
+            "allow", "BUTTON", BS_PUSHBUTTON | WS_TABSTOP, allow_x, buttons_y, button_w, button_h,
+            ID_NATIVE_ALLOW, font_body, "",
+        )
+        self._add_control(
+            "block", "BUTTON", BS_PUSHBUTTON | WS_TABSTOP, block_x, buttons_y, button_w, button_h,
+            ID_NATIVE_BLOCK, font_body, "",
+        )
+        self._add_control(
+            "fp", "BUTTON", BS_PUSHBUTTON | WS_TABSTOP, pad, buttons_y + (button_h - fp_h) // 2,
+            max(int(120 * scale), allow_x - gap - pad), fp_h, ID_NATIVE_FP, font_small, "",
+        )
+
+    def _tick(self):
+        queue = self.queue
+        if queue is None or self._closing:
+            return
+        queue.take_next()
+        deadline_decision = None
+        with queue.condition:
+            request = queue.active
+            if request is not None:
+                invalidate_stale_ai(request, getattr(self.owner, "pyas_config", {}) or {},
+                                    getattr(self.owner, "_ai_config_epoch", 0))
+            if queue.closed or request is None:
+                if self.hwnd:
+                    self._closing = True
+                    self.user32.DestroyWindow(self.hwnd)
+                return
+            if request.id != self._current_id:
+                self._current_id = request.id
+                self._mode = "once"
+                self._confirm_id = None
+                self._texts.pop("body", None)
+                self.lang = str(getattr(request, "lang", "") or self.lang or "")
+            if (not request.resolving and request.deadline
+                    and request.deadline <= time.monotonic()):
+                verdict = ai_deadline_choice(request)
+                if verdict is None:
+                    state = request.ai if isinstance(request.ai, dict) else {}
+                    if state.get("state") in ("delay", "analyzing", "failed"):
+                        request.timeout_consumed = True
+                        request.deadline = None
+                    else:
+                        verdict = "block"
+                if verdict is not None:
+                    deadline_decision = (request, verdict)
+        if deadline_decision is not None:
+            timed_request, verdict = deadline_decision
+            if verdict != "block":
+                try:
+                    if hasattr(self.owner, "write_log"):
+                        self.owner.write_log(
+                            "INFO", "AI Suggestion Applied",
+                            detail=f"{timed_request.title} / {verdict}",
+                        )
+                except Exception:
+                    log_exception("PYAS_Dialog._NativeThreatDialogSession._tick.ai_log")
+            if self.queue.complete(verdict, expected=timed_request, unclaimed=True):
+                self.queue.take_next()
+        try:
+            snapshot = self.api.snapshot()
+        except Exception:
+            log_exception("PYAS_Dialog._NativeThreatDialogSession._tick.snapshot")
+            snapshot = None
+        self._current_snapshot = snapshot
+        if snapshot is None:
+            if self.hwnd:
+                self._closing = True
+                self.user32.DestroyWindow(self.hwnd)
+            return
+        self._render(snapshot)
+
+    def _render(self, snapshot):
+        if not self.hwnd:
+            return
+        lang = self.lang
+        self._set_text("title", snapshot.get("title") or self.title)
+        self._set_text("summary", snapshot.get("summary") or "")
+        modes = {item[0]: item[1] for item in (snapshot.get("decide") or {}).get("modes") or []
+                 if isinstance(item, (list, tuple)) and len(item) >= 2}
+        for mode in ("permanent", "temp", "once"):
+            self._set_text(f"mode_{mode}", modes.get(mode) or loc_dialog_text(lang, f"mode_{mode}"))
+        can_remember = bool(snapshot.get("can_remember"))
+        resolving = bool(snapshot.get("resolving")) or self._busy
+        if not can_remember and self._mode != "once":
+            self._mode = "once"
+        for mode in ("permanent", "temp", "once"):
+            control = self._controls.get(f"mode_{mode}")
+            if control:
+                self.user32.SendMessageW(control, BM_SETCHECK, 1 if self._mode == mode else 0, 0)
+            self._enable(f"mode_{mode}", (mode == "once" or can_remember) and not resolving)
+
+        rid = snapshot.get("id")
+        confirming = self._confirm_id is not None and self._confirm_id == rid and self._mode == "permanent"
+        decide = snapshot.get("decide") or {}
+        allow_label = (decide.get("allow") or {}).get(self._mode) or snapshot.get("allow") \
+            or loc_dialog_text(lang, "native_btn_allow")
+        block_label = (decide.get("block") or {}).get(self._mode) or snapshot.get("block") \
+            or loc_dialog_text(lang, "native_btn_block")
+        countdown = str(snapshot.get("countdown") or "")
+        if countdown and snapshot.get("auto_action") != "ai":
+            block_label = f"{block_label} {countdown}"
+        if confirming:
+            allow_label = loc_dialog_text(lang, "native_confirm_accept")
+            block_label = loc_dialog_text(lang, "native_confirm_cancel")
+
+        parts = []
+        identity = str(snapshot.get("identity_summary") or "")
+        if confirming:
+            prompt = loc_dialog_text(lang, "native_confirm_permanent")
+            parts.append(prompt + ("\n" + identity if identity else ""))
+        summary = str(snapshot.get("summary") or "")
+        if summary:
+            parts.append(summary)
+        message = _normalize_native_event_text(snapshot.get("message") or "")
+        if message:
+            parts.append(message)
+        repeat_hint = str(snapshot.get("repeat_hint") or "")
+        if repeat_hint and not confirming:
+            parts.append(repeat_hint)
+        ai = snapshot.get("ai") or {}
+        if isinstance(ai, dict) and ai.get("label"):
+            ai_text = loc_dialog_text(lang, "native_ai_heading") + ": " + str(ai.get("label"))
+            if ai.get("hint"):
+                ai_text += "\n" + str(ai.get("hint"))
+            parts.append(ai_text)
+        self._set_text("body", "\n\n".join(part for part in parts if part))
+
+        if resolving:
+            status = loc_dialog_text(lang, "native_processing")
+        elif snapshot.get("decision_error"):
+            status = loc_dialog_text(lang, "native_decision_failed")
+        elif confirming:
+            status = loc_dialog_text(lang, "native_confirm_prompt")
+        elif countdown:
+            status = countdown
+        else:
+            status = snapshot.get("waiting") or loc_dialog_text(lang, "waiting_decision")
+        self._set_text("status", status)
+        self._set_text("allow", allow_label)
+        self._set_text("block", block_label)
+        fp = snapshot.get("fp") if isinstance(snapshot.get("fp"), dict) else None
+        self._set_text("fp", str(fp.get("button") or "") if fp else "")
+        # 保存失败(decision_error)只改状态行,不锁死按钮:与网页弹窗一致,允许重试
+        interactive = not resolving
+        self._enable("allow", interactive)
+        self._enable("block", interactive)
+        self._enable("fp", interactive and bool(fp))
+
+    def _submit_decide(self, request_id, choice, remember):
+        if self._busy:
+            return
+        self._busy = True
+        if self._current_snapshot:
+            self._render(self._current_snapshot)
+        try:
+            self.api.decide(request_id, choice, remember)
+        except Exception:
+            log_exception("PYAS_Dialog._NativeThreatDialogSession.decide")
+        finally:
+            self._busy = False
+            if self.hwnd:
+                self._tick()
+
+    def _submit_false_positive(self, request_id, scope, reason, note):
+        if self._busy:
+            return
+        self._busy = True
+        if self._current_snapshot:
+            self._render(self._current_snapshot)
+        try:
+            self.api.report_false_positive(request_id, reason, note, scope)
+        except Exception:
+            log_exception("PYAS_Dialog._NativeThreatDialogSession.false_positive")
+        finally:
+            self._busy = False
+            if self.hwnd:
+                self._tick()
+
+    def _on_allow(self):
+        snapshot = self._current_snapshot
+        if not snapshot or self._busy or snapshot.get("resolving"):
+            return
+        request_id = snapshot.get("id")
+        if not request_id:
+            return
+        if self._mode == "permanent":
+            if self._confirm_id != request_id:
+                self._confirm_id = request_id
+                self._render(snapshot)
+                return
+            self._submit_decide(request_id, "permanent", True)
+        else:
+            self._submit_decide(request_id, "allow", self._mode != "once")
+
+    def _on_block(self):
+        snapshot = self._current_snapshot
+        if not snapshot or self._busy or snapshot.get("resolving"):
+            return
+        request_id = snapshot.get("id")
+        if not request_id:
+            return
+        if self._confirm_id == request_id:
+            self._confirm_id = None
+            self._render(snapshot)
+            return
+        self._submit_decide(request_id, "block", self._mode != "once")
+
+    def _on_fp(self):
+        snapshot = self._current_snapshot
+        if not snapshot or self._busy or snapshot.get("resolving"):
+            return
+        fp = snapshot.get("fp") if isinstance(snapshot.get("fp"), dict) else None
+        request_id = snapshot.get("id")
+        if not fp or not request_id:
+            return
+        if self.hwnd:
+            self.user32.EnableWindow(self.hwnd, 0)
+        try:
+            dialog = _NativeFalsePositiveDialog(
+                str(snapshot.get("identity_summary") or ""), fp, self.lang,
+            )
+            result = dialog.run()
+        except Exception:
+            log_exception("PYAS_Dialog._NativeThreatDialogSession._on_fp")
+            result = None
+        finally:
+            if self.hwnd:
+                self.user32.EnableWindow(self.hwnd, 1)
+                self.user32.SetForegroundWindow(self.hwnd)
+        if result:
+            scope, reason, note = result
+            self._submit_false_positive(request_id, scope, reason, note)
+
+    def wndproc(self, hwnd, msg, wparam, lparam):
+        if msg == WM_COMMAND:
+            command_id = wparam & 0xFFFF
+            if command_id == ID_NATIVE_ALLOW:
+                self._on_allow()
+                return 0
+            if command_id == ID_NATIVE_BLOCK:
+                self._on_block()
+                return 0
+            if command_id == ID_NATIVE_FP:
+                self._on_fp()
+                return 0
+            if command_id in NATIVE_MODE_BY_ID:
+                mode = NATIVE_MODE_BY_ID[command_id]
+                snapshot = self._current_snapshot or {}
+                if mode == "once" or snapshot.get("can_remember"):
+                    self._mode = mode
+                    self._confirm_id = None
+                    self._tick()
+                return 0
+        elif msg == WM_TIMER:
+            if wparam == ID_NATIVE_TIMER:
+                self._tick()
+                return 0
+        elif msg == WM_SHOW_PENDING:
+            if self.hwnd:
+                self.user32.ShowWindow(self.hwnd, SW_RESTORE)
+                self.user32.SetWindowPos(
+                    self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                )
+                self.user32.SetForegroundWindow(self.hwnd)
+            return 0
+        elif msg == WM_CANCEL_PENDING:
+            if self.hwnd:
+                self.user32.DestroyWindow(self.hwnd)
+            return 0
+        elif msg == WM_CLOSE:
+            # 关闭/最小化是呈现动作,不是隐式裁决(与网页弹窗一致)
+            self.minimize()
+            return 0
+        elif msg == WM_DESTROY:
+            if self.hwnd:
+                self.user32.KillTimer(self.hwnd, ID_NATIVE_TIMER)
+            self.hwnd = None
+            self.user32.PostQuitMessage(0)
+            return 0
+        return self.user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def run(self):
+        self._ensure_api()
+        user32 = self.user32
+        instance = ctypes.windll.kernel32.GetModuleHandleW(None)
+        scale = self._dpi_scale()
+        self._scale = scale
+        work = ctypes.wintypes.RECT()
+        work_w = work_h = 0
+        if user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(work), 0) and work.right > work.left:
+            work_w = work.right - work.left
+            work_h = work.bottom - work.top
+        width = int(_NativeThreatDialogSession.WIDTH * scale)
+        height = int(_NativeThreatDialogSession.HEIGHT * scale)
+        if work_w > 0:
+            width = min(width, max(int(420 * scale), work_w - int(32 * scale)))
+        if work_h > 0:
+            height = min(height, max(int(360 * scale), work_h - int(32 * scale)))
+        style = DIALOG_STYLE
+        frame = ctypes.wintypes.RECT(0, 0, width, height)
+        if user32.AdjustWindowRectEx(ctypes.byref(frame), style, False, WS_EX_TOPMOST):
+            window_width, window_height = frame.right - frame.left, frame.bottom - frame.top
+        else:
+            window_width, window_height = width, height
+        pos_x = int(16 * scale)
+        pos_y = int(16 * scale)
+        if work_w > 0:
+            pos_x = max(work.left, work.right - window_width - int(16 * scale))
+            pos_y = max(work.top, work.bottom - window_height - int(16 * scale))
+        self.wndproc_ref = WNDPROC_TYPE(self.wndproc)
+        window_class = WNDCLASSW()
+        window_class.lpfnWndProc = self.wndproc_ref
+        window_class.lpszClassName = self.class_name
+        window_class.hInstance = instance
+        window_class.hCursor = user32.LoadCursorW(None, ctypes.wintypes.LPCWSTR(32512))
+        window_class.hbrBackground = ctypes.wintypes.HBRUSH(COLOR_BTNFACE + 1)
+        ctypes.set_last_error(0)
+        atom = user32.RegisterClassW(ctypes.byref(window_class))
+        if not atom and ctypes.get_last_error() != ERROR_CLASS_ALREADY_EXISTS:
+            raise RuntimeError("native threat window class registration failed")
+        try:
+            self.hwnd = user32.CreateWindowExW(
+                WS_EX_TOPMOST, self.class_name, "PYAS · Pending alerts", style,
+                pos_x, pos_y, window_width, window_height,
+                None, None, instance, None,
+            )
+            if not self.hwnd:
+                raise RuntimeError("native threat window creation failed")
+            self._build_controls(width, height, scale)
+            self._current_snapshot = None
+            self._current_id = None
+            self._texts = {}
+            user32.SetWindowPos(
+                self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            )
+            user32.SetForegroundWindow(self.hwnd)
+            user32.MessageBeep(MB_ICONWARNING)
+            body = self._controls.get("body")
+            if body:
+                user32.SetFocus(body)
+            self.ready.set()
+            self._tick()
+            if self.hwnd:
+                user32.SetTimer(self.hwnd, ID_NATIVE_TIMER, 200, None)
+                msg = ctypes.wintypes.MSG()
+                while self.hwnd and user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                    if msg.message == WM_KEYDOWN and msg.wParam == VK_ESCAPE:
+                        self.minimize()
+                        continue
+                    if user32.IsDialogMessageW(self.hwnd, ctypes.byref(msg)):
+                        continue
+                    user32.TranslateMessage(ctypes.byref(msg))
+                    user32.DispatchMessageW(ctypes.byref(msg))
+        finally:
+            self.destroying = True
+            if self.hwnd:
+                user32.DestroyWindow(self.hwnd)
+                self.hwnd = None
+            for font in self._fonts:
+                if font:
+                    try:
+                        ctypes.windll.gdi32.DeleteObject(font)
+                    except Exception:
+                        pass
+            self._fonts = []
+            user32.UnregisterClassW(self.class_name, instance)
+
+
 class _ThreatDialogSession:
     _class_counter = 0
 
@@ -2630,6 +4110,7 @@ class DialogMixin(AlertPolicyMixin):
                     popup_hold=self._popup_suppressed,
 
                     failure_notify=getattr(self, "trigger_block_notification", None),
+                    owner=self,
                 )
             return self._threat_queue
 

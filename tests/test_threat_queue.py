@@ -322,6 +322,11 @@ def _quiet_queue_init(self, *args, **kwargs):
 _ThreatPromptQueue.__init__ = _quiet_queue_init
 
 
+def tearDownModule():
+    # 模块级打桩只在运行本文件期间生效,避免污染其它测试文件新建的队列
+    _ThreatPromptQueue.__init__ = _orig_queue_init
+
+
 if __name__ == '__main__':
     unittest.main()
 
