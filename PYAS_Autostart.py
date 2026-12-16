@@ -267,7 +267,13 @@ class AutostartMixin:
         probe = os.path.join(
             directory, f".pyas-launcher-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         )
-        descriptor = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        # 独占探测失败即视为目录不可写:目录不存在/父路径是文件(Windows 上
+        # 报 EINVAL)等不同形态统一折算为 PermissionError,交给调用方降级;
+        # 其余配置类错误(宿主缺失、命令超长、自检失败)仍按 OSError 上抛。
+        try:
+            descriptor = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        except OSError as error:
+            raise PermissionError(str(error)) from error
         os.close(descriptor)
         os.unlink(probe)
         temporary = None
