@@ -1,14 +1,14 @@
 {
-  "version": "v3.7.6-3",
-  "published_at": "2026-12-13",
-  "notes": "PYAS Security Cyanmod v3.7.6-3\n\n本版本修复授权、自启动与误报三类问题,并跟进上游 3.7.6 之后的更新(c710808)与策略助手加固分支。\n\n- 修复首次启动授权流程被卡死:Win11 的 MSIX 菜单包会在安装目录写入回调型允许 ACE(XA;Users;读+执行),安装目录信任预检此前把它当成未知类型整条拒绝,UAC 从不发起,进程溯源/行为防御随之起不来;回调条目现按掩码做保守扫描,写位照样拒绝、读+执行放行\n- 修复自启动校验每次启动必失败:计划任务的用户 ACE 调度器只保留读权,校验按写位判定恒不通过;改按读权判定,ACL 升级改字符串级插入避开非规范 DACL 上的 .NET 异常\n- 修复窗口边缘拖拽缩放失效:桥接暴露白名单漏了窗口几何四个方法(缩放处理器经别名访问,简单提取看不见);新增白名单双向契约测试,同时杜绝名单混入弹窗窗口方法导致的启动崩溃\n- 智能体自有目录树内的能力型启发命中降级为记录不弹窗:dsh-reverse-skill 的 bootstrap-reverse.ps1、onnxruntime-web 压缩 bundle 撞 TrojanDownloader_PS_StagedExecution;DSH 家族入册;签名/ML/AMSI 在树内照常拦截,树外命中照常弹窗,每次降级留 WARN 审计\n- 勒索启发:智能体自有目录树的自更新/装包(WorkBuddy 宿主自更新与 node 子进程 npm 装包,各 10 秒 40 个文档类)不再计入突发计数;混合突发(碰到用户文档)仍全量告警,穿插洗白不成立\n- 更新下载链路对实时防护持有文件的三处退避重试:收完整后的原子改名、install 落盘复核、孤儿 .part 清理 —— 杀软扫描大安装包的几秒里,已下载完成的更新不再被误判为失败\n- 合并上游 3.7.6 之后更新(扫描动作异步化、引擎就绪握手、API 白名单暴露、WNDPROC 64 位签名修正、云源闸门等)与策略助手加固分支(不可信 SID 集合/Deny ACE 跳过/畸形 ACL 识别)\n- 测试基建:57 处临时目录清理竞态统一 ignore_cleanup_errors;新增白名单契约、样式表完整性、工具页动作、前端 i18n 键覆盖、样式解析等回归用例",
+  "version": "v3.7.6-4",
+  "published_at": "2026-12-20",
+  "notes": "PYAS Security Cyanmod v3.7.6-4\n\n本版本修复两类规则层误报:文档型 HTML 与压缩分发产物不再命中能力型下载器规则。\n\n- 修复 Gradle 8.2.1 官方单文件用户手册(userguide_single.html)被 TrojanDownloader_Linux_Stager 命中弹窗:文档 HTML 头部的标准标签现作为能力型 stager/PS 规则的排除依据 —— 手册与指南里的命令示例不再成片误报;真实 POSIX/PS 载体脚本检测语义不变,HTML/HTA 载荷类威胁由专属规则负责不受影响\n- 新增回归用例四向锁死:文档 HTML 不命中/真实 stager 语义照常检出/HTML 凭据窃取检测不波及/排除作用域不漂移",
   "asset": {
-    "name": "PYAS_Setup_v3.7.6-3.exe",
-    "url": "https://github.com/upcyan/PYAS_cyanmod/releases/download/v3.7.6-3/PYAS_Setup_v3.7.6-3.exe",
-    "size": 77596186,
-    "digest": "sha256:4b961faa631d84a83b900be2b1d0ac188886a179114399a66ce4636c79139176",
-    "checksum_url": "https://github.com/upcyan/PYAS_cyanmod/releases/download/v3.7.6-3/PYAS_Setup_v3.7.6-3.exe.sha256",
-    "version": "v3.7.6-3"
+    "name": "PYAS_Setup_v3.7.6-4.exe",
+    "url": "https://github.com/upcyan/PYAS_cyanmod/releases/download/v3.7.6-4/PYAS_Setup_v3.7.6-4.exe",
+    "size": 77644543,
+    "digest": "sha256:1a8d4f36cc69b01c3a810db1df0fb9b3d141f295ec84c05530ac86119c34e1be",
+    "checksum_url": "https://github.com/upcyan/PYAS_cyanmod/releases/download/v3.7.6-4/PYAS_Setup_v3.7.6-4.exe.sha256",
+    "version": "v3.7.6-4"
   },
   "r2_base": "",
   "mirrors": []
