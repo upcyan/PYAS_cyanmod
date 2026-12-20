@@ -118,6 +118,7 @@ class PolicyAccessMixin:
             if relaunch_pid and not getattr(self, 'closing', False):
                 from PYAS_ETW import ETW_LOG_TEXTS
 
+                self._policy_apply_overlay(True)
                 self.dispatch_notification(
                     self._loc(ETW_LOG_TEXTS["relaunch_toast_title"]),
                     self._loc(ETW_LOG_TEXTS["relaunch_pre_uac_body"]),
@@ -125,7 +126,9 @@ class PolicyAccessMixin:
                 # UAC 走安全桌面,通知需要先完成渲染;短暂让路一次
                 time.sleep(1.2)
             lease = store.begin(scope, operation, initialize, relaunch_pid)
+            self._policy_apply_overlay(False)
         except (PolicyDenied, OSError, ValueError) as error:
+            self._policy_apply_overlay(False)
             self._policy_notice(str(error))
             return failure
         previous_user_only = getattr(store.local, 'user_only', False)
@@ -167,6 +170,20 @@ class PolicyAccessMixin:
         finally:
             store.local.user_only = previous_user_only
             store.finish(lease)
+
+    def _policy_apply_overlay(self, show):
+        """授权应用期的窗口内遮罩:UAC 允许到提权窗口接管之间有数秒空窗
+        (助手提交策略 + 等待旧实例退出 + 新实例拉起),窗口没有任何变化时
+        会被当成假死(实测 2026-12-20 反馈)。旧窗口此刻仍然可见,应用内
+        遮罩比托盘通知更显眼;WebView2 已释放时静默跳过。"""
+        try:
+            event = 'pyas-policy-applying' if show else 'pyas-policy-applied'
+            evaluate = getattr(self, 'evaluate_js_safe', None)
+
+            if evaluate:
+                evaluate('document.dispatchEvent(new Event("%s"))' % event)
+        except Exception:
+            pass
 
     def _policy_notice(self, message):
         if hasattr(self, 'write_log'):

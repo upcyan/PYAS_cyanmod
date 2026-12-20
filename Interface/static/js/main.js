@@ -2808,6 +2808,31 @@ document.addEventListener('DOMContentLoaded', () => {
     //   原来一个 mousemove 就排一次跨进程调用,高刷屏/机器忙时会积压 ——
     //   队列越拖越长,窗口落后于光标、一跳一跳的,体感就是掉帧。
     // 这里只保留「最后一帧的位置」,中间的直接丢弃,永远不排队。
+    // 授权应用期遮罩:UAC 允许到提权窗口接管之间有数秒空窗(Python 侧
+    // 提交策略 + 等待旧实例退出),窗口无变化会被当成假死(2026-12-20
+    // 反馈)。Python 侧经 document 事件驱动;窗口关闭时随窗口一起销毁。
+    let policyApplyOverlay = null;
+
+    const showPolicyApplyOverlay = () => {
+        if (policyApplyOverlay) return;
+        policyApplyOverlay = document.createElement('div');
+        policyApplyOverlay.id = 'policy-apply-overlay';
+        policyApplyOverlay.setAttribute('role', 'status');
+        policyApplyOverlay.innerHTML =
+            '<div class="policy-apply-box"><svg class="spinner" viewBox="0 0 50 50">' +
+            '<circle class="path" cx="25" cy="25" r="20" fill="none" stroke-width="5"></circle></svg>' +
+            '<p id="policy_apply_overlay_text">' + escapeHtml(getMsg('policy_apply_overlay_text')) + '</p></div>';
+        document.body.appendChild(policyApplyOverlay);
+    };
+
+    const hidePolicyApplyOverlay = () => {
+        policyApplyOverlay?.remove();
+        policyApplyOverlay = null;
+    };
+
+    document.addEventListener('pyas-policy-applying', showPolicyApplyOverlay);
+    document.addEventListener('pyas-policy-applied', hidePolicyApplyOverlay);
+
     const coalesceWindowMoves = () => {
         const bridge = window.pywebview;
         if (!bridge || typeof bridge._jsApiCallback !== 'function' || bridge.__pyasMoveCoalesced) return;

@@ -21,6 +21,7 @@ class Owner(PolicyAccessMixin, ConfigMixin):
         self.write_log = Mock(); self.tray_icon = None; self._window = None
         # 说明前置(2026-12-13):提权授权前先发托盘通知;桩上只记录不发
         self.dispatch_notification = Mock()
+        self.evaluate_js_safe = Mock(return_value=True)
         self.path_rules = 'not-a-directory'
         self.autostart_mode = 'disabled'
         self.effects = []
