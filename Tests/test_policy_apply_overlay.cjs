@@ -54,9 +54,15 @@ const assert = require('node:assert/strict');
 
         // 触发 applying:遮罩出现,文案为简中本地化
         await page.evaluate(() => document.dispatchEvent(new Event('pyas-policy-applying')));
+        // 渐入动画 0.22s:等动画完成再断言可见性
+        await page.waitForTimeout(300);
         assert.equal(await overlayVisible(), true, 'applying 事件后遮罩必须可见');
-        const text = await page.textContent('#policy_apply_overlay_text');
-        assert.ok(text.includes('正在应用管理员设置'), `遮罩文案应为本地化说明,实际: ${text}`);
+        const title = await page.textContent('.policy-apply-title');
+        assert.equal(title, '正在应用管理员设置', `标题应为本地化文案,实际: ${title}`);
+        const text = await page.textContent('.policy-apply-text');
+        assert.ok(text.includes('窗口会自动重新出现'), `副题应为本地化说明,实际: ${text}`);
+        const spinnerUse = await page.getAttribute('.policy-apply-box .spinner use', 'href');
+        assert.equal(spinnerUse, '#i-spinner', 'spinner 应复用 sprite 的 i-spinner(SMIL 动画)');
         const first = await page.evaluate(() => document.getElementById('policy-apply-overlay'));
 
         // 重复触发:幂等,不叠层

@@ -2819,9 +2819,12 @@ document.addEventListener('DOMContentLoaded', () => {
         policyApplyOverlay.id = 'policy-apply-overlay';
         policyApplyOverlay.setAttribute('role', 'status');
         policyApplyOverlay.innerHTML =
-            '<div class="policy-apply-box"><svg class="spinner" viewBox="0 0 50 50">' +
-            '<circle class="path" cx="25" cy="25" r="20" fill="none" stroke-width="5"></circle></svg>' +
-            '<p id="policy_apply_overlay_text">' + escapeHtml(getMsg('policy_apply_overlay_text')) + '</p></div>';
+            '<div class="policy-apply-box">' +
+            '<svg class="policy-apply-icon" aria-hidden="true" focusable="false"><use href="#i-shield-pulse"/></svg>' +
+            '<h3 class="policy-apply-title">' + escapeHtml(getMsg('policy_apply_overlay_title')) + '</h3>' +
+            '<svg class="spinner" aria-hidden="true" focusable="false"><use href="#i-spinner"/></svg>' +
+            '<p class="policy-apply-text">' + escapeHtml(getMsg('policy_apply_overlay_text')) + '</p>' +
+            '</div>';
         document.body.appendChild(policyApplyOverlay);
     };
 

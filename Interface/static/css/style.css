@@ -1003,35 +1003,78 @@ select.hidden + .custom-select-wrapper {
 /* 加载动画:旋转与虚线推进由 sprite 内 i-spinner 的 SMIL 承担,
    原先的 CSS rotate/dash 关键帧与 .path 规则已随之删除(避免双重旋转)。 */
 /* 授权应用期遮罩:UAC 允许到提权窗口接管之间的数秒空窗提示
-   (Python 侧经 pyas-policy-applying/applied 事件驱动,见 main.js)。 */
+   (Python 侧经 pyas-policy-applying/applied 事件驱动,见 main.js)。
+   视觉与启动遮罩同源:i-spinner(SMIL)承担旋转,面板走设计令牌。 */
 #policy-apply-overlay {
     position: fixed;
     inset: 0;
     background-color: var(--scrim);
+    backdrop-filter: blur(4px);
     display: flex;
     justify-content: center;
     align-items: center;
     z-index: 6000;
+    animation: policy-apply-fade 0.22s ease;
 }
 
 .policy-apply-box {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: var(--space-4);
-    padding: var(--space-6);
+    gap: var(--space-3);
+    min-width: 300px;
+    max-width: min(420px, 86vw);
+    padding: var(--space-6) var(--space-6) var(--space-5);
     border: 1px solid var(--border-color);
+    border-top: 3px solid var(--accent-color);
     border-radius: var(--radius-panel);
     background: var(--bg-panel);
     box-shadow: var(--shadow-3);
-    max-width: 420px;
     text-align: center;
+    animation: policy-apply-rise 0.22s ease;
+}
+
+.policy-apply-icon {
+    width: 34px;
+    height: 34px;
+    color: var(--accent-color);
+}
+
+.policy-apply-title {
+    margin: 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
+    color: var(--text-primary);
 }
 
 .policy-apply-box .spinner {
-    width: 42px;
-    height: 42px;
-    color: var(--accent-color);
+    width: 30px;
+    height: 30px;
+    color: var(--text-secondary);
+}
+
+.policy-apply-text {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+    line-height: 1.6;
+}
+
+@keyframes policy-apply-fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@keyframes policy-apply-rise {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #policy-apply-overlay,
+    .policy-apply-box {
+        animation: none;
+    }
 }
 
 .policy-apply-box p {
