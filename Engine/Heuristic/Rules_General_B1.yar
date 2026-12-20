@@ -4,6 +4,21 @@ private rule Script_Text_Reasonable
         filesize >= 20 and filesize < 20MB and uint16(0) != 0x5A4D
 }
 
+private rule Doc_Html_Reasonable
+{
+    /* 文档型 HTML(单文件用户手册/指南)头部必带的标签;真实 POSIX/PS 载体
+       脚本不会带。能力型 stager 规则对这类文档会成片误报(实测 2026-12-20:
+       Gradle 8.2.1 官方 userguide_single.html 命中 TrojanDownloader_Linux_Stager;
+       2026-12-13:bootstrap-reverse.ps1 同型)。HTML/HTA 载荷类威胁由本文件
+       专属规则(TrojanSpy_HTML_CredentialExfil/HTA loader 等)负责,不受此
+       排除影响。 */
+    strings:
+        $tag_1 = "<!doctype html" ascii nocase
+        $tag_2 = "<html" ascii nocase
+    condition:
+        any of ($tag_*) in (0..2048)
+}
+
 rule TrojanDownloader_JS_Nemucod
 {
     meta:
@@ -349,7 +364,8 @@ rule TrojanDownloader_Linux_Stager
         $remote_1 = "http://" ascii nocase
         $remote_2 = "https://" ascii nocase
     condition:
-        Script_Text_Reasonable and 1 of ($fetch_*) and 1 of ($stage_*) and
+        Script_Text_Reasonable and not Doc_Html_Reasonable and
+        1 of ($fetch_*) and 1 of ($stage_*) and
         1 of ($perm_*) and 1 of ($exec_*) and 1 of ($cleanup_*) and 1 of ($remote_*)
 }
 
@@ -1153,7 +1169,8 @@ rule TrojanDownloader_PS_StagedExecution
         $context_3 = "$env:APPDATA" ascii wide nocase
         $context_4 = "$env:TEMP" ascii wide nocase
     condition:
-        Script_Text_Reasonable and 1 of ($client_*) and 1 of ($download_*) and
+        Script_Text_Reasonable and not Doc_Html_Reasonable and
+        1 of ($client_*) and 1 of ($download_*) and
         1 of ($remote_*) and 1 of ($context_*) and
         (($exec_2 or $exec_3) or ($exec_1 and 1 of ($evasion_*)))
 }
