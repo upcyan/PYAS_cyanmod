@@ -107,15 +107,28 @@ class EicarRuleTests(unittest.TestCase):
         import yara
         rules = yara.compile(filepath=str(self.RULE))
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as workspace:
+            workspace_path = Path(workspace)
+            # 本机常驻杀软会在 yara 开句前把 EICAR 夹具隔离删掉(实测 Defender
+            # 先于扫描动手):文件不见了说明环境失真,这条规则留给 CI 校验
+            probe = workspace_path / 'probe.txt'
+            probe.write_bytes(EICAR)
+            if not probe.exists():
+                self.skipTest('杀软即时隔离了 EICAR 夹具,规则校验留给 CI')
             cases = {'eicar.txt': (EICAR + b'\n', True),
                      'notes.txt': (b'before\n' + EICAR + b'\nafter\n', True),
                      'plain.txt': (b'ordinary\n', False),
                      'rule.yar': (self.RULE.read_bytes(), False)}
             for name, (data, expected) in cases.items():
-                path = Path(workspace) / name
+                path = workspace_path / name
                 path.write_bytes(data)
                 with self.subTest(name=name):
-                    self.assertEqual(bool(rules.match(str(path))), expected)
+                    try:
+                        matched = bool(rules.match(str(path)))
+                    except yara.Error as error:
+                        if 'could not open file' in str(error):
+                            self.skipTest('杀软隔离了 EICAR 夹具,规则校验留给 CI')
+                        raise
+                    self.assertEqual(matched, expected)
 
     def test_rule_declares_itself_as_a_self_test(self):
         text = self.RULE.read_text(encoding='utf-8')
