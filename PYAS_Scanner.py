@@ -63,6 +63,9 @@ class ScannerMixin(CloudQueueMixin):
             _time.sleep(300.0)
 
     def init_engine_thread(self):
+        # 失败值先行绑定:try 之外的握手(engine_ready/onEngineReady)必须总能
+        # 拿到本次初始化的真实结果,而不是在未授权首启上抛 UnboundLocalError
+        ready = False
         try:
             self.start_daemon_thread(self.backup_mbr)
             self.start_daemon_thread(self.relock_file)
@@ -178,7 +181,13 @@ class ScannerMixin(CloudQueueMixin):
                 # 开关期望值与实际生效状态的启动核对:起不来的防护不在界面
                 # 上冒充运行中(显示值纠正为实际,不回写策略文档)
                 self.reconcile_switch_display()
-                ready = True
+
+            # 引擎本体就绪即算 ready,与上面 gate 是否启动防护线程无关:
+            # 未授权首启本就预期不拉起防护线程。ready 曾只在 gate 内赋值,
+            # 未授权首启走到下方握手时 UnboundLocalError 砸掉整个线程 ——
+            # onEngineReady 永不推送,first_launch 永远卡 true,首启流程与
+            # 策略向导、提权闭环全部失效(2026-12-22 安装案例)
+            ready = True
 
         except Exception as e:
             log_exception("PYAS_Scanner.ScannerMixin.init_engine_thread:72")
