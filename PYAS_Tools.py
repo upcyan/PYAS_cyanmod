@@ -607,9 +607,23 @@ class ToolsMixin(AutostartMixin, ProcessMixin, MaintenanceMixin, ThreatMixin, Sh
             log_exception('PYAS_Tools.ToolsMixin._check_upstream_update')
             return {'supported': True, 'error': True, 'error_code': 'invalid_response'}
 
+    def _emit_check_stage(self, stage):
+        """检查阶段事件(仅 UI 桥接场景有 _emit_ui_js;托盘/纯后端调用静默跳过)。"""
+        emitter = getattr(self, '_emit_ui_js', None)
+        if not callable(emitter):
+            return
+        try:
+            emitter('if(window.updateCheckStage) window.updateCheckStage('
+                    + json.dumps({'stage': stage}) + ');')
+        except Exception:
+            pass
+
     def check_update(self):
         """Only the latest completed check may publish an installable selection."""
         from PYAS_Updates import normalize_asset, update_control_lock
+        stage_emitter = getattr(self, '_emit_check_stage', None)
+        if callable(stage_emitter):
+            stage_emitter('github')
         with update_control_lock(self):
             generation = getattr(self, '_update_check_generation', 0) + 1
             self._update_check_generation = generation
@@ -719,6 +733,10 @@ class ToolsMixin(AutostartMixin, ProcessMixin, MaintenanceMixin, ThreatMixin, Sh
         except requests.RequestException as error:
             # API 全断(网络类失败)时的版本发现兜底:仓库 main 分支的 latest.json。
             # 403/429 是 GitHub 的真实回答,已在上面短路返回,不走兜底。
+            # 先给 UI 发阶段事件:GitHub 不可达,正在尝试兜底渠道。
+            stage_emitter = getattr(self, '_emit_check_stage', None)
+            if callable(stage_emitter):
+                stage_emitter('fallback')
             try:
                 manifest = self._fetch_update_manifest()
             except Exception:
@@ -734,26 +752,26 @@ class ToolsMixin(AutostartMixin, ProcessMixin, MaintenanceMixin, ThreatMixin, Sh
         return {"error": True, 'error_code': 'invalid_response'}
 
     def _fetch_update_manifest(self):
-        """GitHub API 不可达时的更新清单兜底:R2 自有渠道(启用时)→ main 分支 latest.json。
+        """GitHub API 不可达时的更新清单兜底:main 分支 latest.json(jsDelivr→raw+镜像)→ 自建渠道最终兜底。
 
         清单由发布流水线生成并提交;安装包 URL 仍是 github.com releases
         (normalize_asset 照常把门),清单里的 sha256 作为下载校验来源之一,
-        内容锚不变。清单的 r2_base 字段可在会话内激活 R2 下载渠道(免发版)。
-        jsDelivr 优先于 raw(国内边缘可达),失败再走 raw 经镜像前缀;
-        jsDelivr 对分支内容有缓存,新发布后可能滞后数小时——R2 直链无此滞后。
+        内容锚不变。清单的 self_base 字段可在会话内激活自建渠道下载(免发版)。
+        jsDelivr 优先于 raw(国内边缘可达);jsDelivr 对分支内容有缓存,新发布后
+        可能滞后数小时——自建渠道直链无此滞后,作为最终兜底。
         """
         repository = 'upcyan/PYAS_cyanmod'
         from PYAS_Updates import (effective_mirrors, register_session_mirrors,
-            register_session_r2_base, r2_manifest_url)
+            register_session_self_base, self_manifest_url)
 
-        targets = []
-        r2_url = r2_manifest_url()
-        if r2_url:
-            targets.append(r2_url)
-        targets.append(f'https://cdn.jsdelivr.net/gh/{repository}@main/latest.json')
+        targets = [f'https://cdn.jsdelivr.net/gh/{repository}@main/latest.json']
         targets += [mirror + f'https://raw.githubusercontent.com/{repository}/main/latest.json'
             for mirror in effective_mirrors()]
+        self_url = self_manifest_url()
+        if self_url:
+            targets.append(self_url)
         text = None
+        winner_self = False
         for target in targets:
             try:
                 response = requests.get(target, timeout=10, headers=self.GITHUB_RELEASE_HEADERS)
@@ -768,6 +786,7 @@ class ToolsMixin(AutostartMixin, ProcessMixin, MaintenanceMixin, ThreatMixin, Sh
                 except Exception:
                     pass
             if text:
+                winner_self = target == self_url
                 break
         if not text:
             return None
@@ -778,17 +797,17 @@ class ToolsMixin(AutostartMixin, ProcessMixin, MaintenanceMixin, ThreatMixin, Sh
         asset = data.get('asset')
         if not version or not isinstance(asset, dict):
             return None
-        # 清单可以顺带下发补充镜像与 R2 公开源;非法条目在各自登记函数里被滤掉,
-        # 清单明确声明 r2_base 为空时视为「R2 未就绪」,回落内置常量
+        # 清单可以顺带下发补充镜像与自建渠道公开源;非法条目在各自登记函数里被滤掉,
+        # 清单明确声明 self_base 为空时视为「自建渠道未就绪」,回落内置常量
         mirrors = data.get('mirrors')
         if isinstance(mirrors, list):
             try:
                 register_session_mirrors(mirrors)
             except Exception:
                 pass
-        if 'r2_base' in data:
+        if 'self_base' in data:
             try:
-                register_session_r2_base(data.get('r2_base'))
+                register_session_self_base(data.get('self_base'))
             except Exception:
                 pass
         current = VERSION
@@ -800,7 +819,7 @@ class ToolsMixin(AutostartMixin, ProcessMixin, MaintenanceMixin, ThreatMixin, Sh
             'asset': asset,
             'body': str(data.get('notes') or '').strip()[:4000],
             'published_at': str(data.get('published_at') or '')[:10],
-            'via': 'manifest',
+            'via': 'self' if winner_self else 'manifest',
         }
 
     def fetch_release_changelog(self, repository, per_page=20):
@@ -889,6 +908,17 @@ class ToolsMixin(AutostartMixin, ProcessMixin, MaintenanceMixin, ThreatMixin, Sh
             return self._get_update_manager().install(file_path, download_id)
         except (OSError, ValueError) as error:
             self.write_log('WARN', 'Update Install', detail=str(error), success=False)
+            return False
+
+    def cancel_update_download(self, download_id=None):
+        """取消进行中的更新下载(UI 确认后调用);生效时点为下一个分块边界。"""
+        try:
+            cancelled = self._get_update_manager().cancel(download_id)
+            if cancelled:
+                self.write_log('INFO', 'Update Download', detail='Cancellation requested by user')
+            return cancelled
+        except Exception:
+            log_exception('PYAS_Tools.ToolsMixin.cancel_update_download')
             return False
 
 

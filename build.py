@@ -856,6 +856,19 @@ def publish(asset, version, interactive=False):
 
     commit_update_manifest()
 
+    # 本地私有部署钩子(可选模块 deploy_vps_local.py,gitignore 不入库,仅打包机使用):
+    # 把安装包/旁路文件/清单同步到自建更新服务器。模块缺失时静默跳过;
+    # 任何失败只告警,不影响已完成的 GitHub Release。
+    try:
+        import deploy_vps_local
+    except ImportError:
+        pass
+    else:
+        try:
+            deploy_vps_local.publish_update(asset, version)
+        except Exception as error:
+            log("发布", f"自建渠道发布失败(GitHub Release 已完成,不受影响): {error}")
+
     print(f"\n[完成] 发布地址: https://github.com/{GITHUB_REPO}/releases/tag/v{version}")
 
 
@@ -938,7 +951,8 @@ BUILD_CONTRACT_PATTERNS = (
     'test_update_resume.py',
     'test_update_manifest.py',
     'test_build_publish.py',
-    'test_build_r2.py',
+    'test_build_selfhost_local.py',  # 本地私有(gitignore),仅打包机执行;CI 检出无此文件
+    # test_build_r2.py 已随 R2 方案搁置在本地移除(GitHub 上保留,匹配已提交代码)
     'test_policy_config_keys.py',
     'test_policy_relaunch.py',
     'test_write_owner_query.py',

@@ -66,8 +66,11 @@ class BuiltinWhitelistTests(unittest.TestCase):
             self.assertFalse(is_menu_component_copy(renamed, expected))
 
     def test_digest_rejects_missing_empty_and_oversized_files(self):
+        # component_digest 只看内容与 stat,与文件名无关;探测文件不能用
+        # 自家组件名 —— 本机常驻防护(PYAS 自己)会持续锁住 %TEMP% 里
+        # 刚写出的同名大文件,TemporaryDirectory 清理必报 WinError 32
         with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / 'PYAS_Menu.exe'
+            target = Path(directory) / 'component_probe.bin'
             self.assertIsNone(component_digest(target))
             target.touch()
             self.assertIsNone(component_digest(target))

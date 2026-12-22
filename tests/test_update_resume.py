@@ -94,6 +94,16 @@ class UpdateResumeTests(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual(list(Path(self.temp.name).rglob('*.part')), [])
 
+    def read_installed_payload(self, target):
+        """刚收尾的安装包名文件(PYAS_Setup_*.exe)会被实时防护短暂持有
+        (Errno 13/32),读回校验给 2 秒窗口;超窗仍失败按真实失败抛出。"""
+        for _ in range(20):
+            try:
+                return target.read_bytes()
+            except PermissionError:
+                time.sleep(0.1)
+        return target.read_bytes()
+
     def test_mid_stream_failure_resumes_from_breakpoint(self):
         first = streaming_response(self.payload, cut_after=10)
         second = _FakeResponse(206, {'Content-Range': 'bytes 10-%d/%d' % (len(self.payload) - 1, len(self.payload))},
@@ -103,7 +113,7 @@ class UpdateResumeTests(unittest.TestCase):
         self.assertEqual(state['phase'], 'ready')
         self.assertEqual(state['received'], len(self.payload))
         target = Path(state['result']['path'])
-        self.assertEqual(target.read_bytes(), self.payload)
+        self.assertEqual(self.read_installed_payload(target), self.payload)
         self.assertEqual(self.fetch.call_count, 2)
         self.assertEqual(self.fetch.call_args_list[1].kwargs.get('extra_headers'),
             {'Range': 'bytes=10-'})
@@ -117,7 +127,7 @@ class UpdateResumeTests(unittest.TestCase):
         state = self.run_download()
         self.assertEqual(state['phase'], 'ready')
         target = Path(state['result']['path'])
-        self.assertEqual(target.read_bytes(), self.payload)
+        self.assertEqual(self.read_installed_payload(target), self.payload)
         self.assertEqual(self.fetch.call_count, 2)
 
     def test_resume_part_size_mismatch_falls_back_to_full_rewrite(self):
@@ -134,7 +144,7 @@ class UpdateResumeTests(unittest.TestCase):
         self.fetch.side_effect = fetch_side_effect
         state = self.run_download()
         self.assertEqual(state['phase'], 'ready')
-        self.assertEqual(Path(state['result']['path']).read_bytes(), self.payload)
+        self.assertEqual(self.read_installed_payload(Path(state['result']['path'])), self.payload)
 
     def test_round_exhaustion_fails_and_cleans_part(self):
         first = streaming_response(self.payload, cut_after=10)

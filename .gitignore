@@ -30,3 +30,10 @@ Output_menu_mapping.txt
 # ZCode 会话目录
 .zcode/
 .v2c/
+
+# 自建更新渠道:仅打包机本地使用,不入库(部署代码/密钥/指引)
+deploy.env
+deploy_vps_local.py
+deploy_vps_publish.py
+deploy-local.md
+tests/test_build_selfhost_local.py

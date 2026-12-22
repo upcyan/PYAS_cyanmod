@@ -1426,6 +1426,36 @@ body.resizing-active * {
     white-space: pre-wrap;
 }
 
+/* 检查更新的阶段浮层:小 toast + 转圈动效(GitHub 阶梯降级到兜底渠道时的空窗期反馈) */
+.update-check-toast {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    z-index: 4500;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: 340px;
+    padding: 10px 16px;
+    border-radius: 10px;
+    background-color: var(--bg-nav);
+    border: 1px solid var(--bg-hover);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+}
+.update-check-toast.hidden { display: none; }
+.update-check-spinner {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 2px solid var(--accent-alpha);
+    border-top-color: var(--accent-color);
+    animation: update-check-spin 0.8s linear infinite;
+}
+@keyframes update-check-spin { to { transform: rotate(360deg); } }
+
 .modal-progress {
     display: flex;
     align-items: center;

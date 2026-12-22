@@ -450,16 +450,19 @@ def _read_result_file(result_file: str):
 class VssSnapshotManager:
     """每卷保留最近 N 份「紧急快照」(默认 3),超出才删最旧的。
 
-    runner/device_lister 可注入:测试给假件,不碰 PowerShell 与 vssadmin。
+    runner/device_lister/delete_hook 可注入:测试给假件,不碰 PowerShell
+    与 vssadmin。
     状态 v2:drive -> {"last_attempt", "history":[{id,device,created,
     created_wall}, ...]}(新→旧);v1 平铺形态在加载时迁移为单元素 history。
     """
 
     def __init__(self, state_path: str, runner=None, cooldown_seconds: float = L2_SNAPSHOT_COOLDOWN_SECONDS,
                  device_lister=None, resolve_retries: int = 3, resolve_delay: float = 3.0,
-                 history_keep: int = 3, miss_prune_rounds: int = MISS_PRUNE_ROUNDS) -> None:
+                 history_keep: int = 3, miss_prune_rounds: int = MISS_PRUNE_ROUNDS,
+                 delete_hook=None) -> None:
         self._state_path = state_path
         self._runner = runner or self._run_powershell
+        self._delete_hook = delete_hook or self._vssadmin_delete
         self._device_lister = device_lister or list_shadow_devices
         self._resolve_retries = max(1, resolve_retries)
         self._resolve_delay = resolve_delay
@@ -707,8 +710,7 @@ class VssSnapshotManager:
             except OSError:
                 pass
 
-    def _delete_by_id(self, shadow_id: str) -> bool:
-        # vssadmin 首选(/quiet 免确认);失败退回 CIM
+    def _vssadmin_delete(self, shadow_id: str) -> bool:
         try:
             completed = subprocess.run(
                 ["vssadmin", "delete", "shadows", f"/shadow={shadow_id}", "/quiet"],
@@ -723,6 +725,15 @@ class VssSnapshotManager:
                 return True
         except Exception:
             logger.debug("vssadmin delete failed", exc_info=True)
+
+        return False
+
+    def _delete_by_id(self, shadow_id: str) -> bool:
+        # vssadmin 首选(/quiet 免确认),失败退回 CIM;vssadmin 经
+        # delete_hook 注入,否则单元测试会发出真实的删卷影命令
+        # (假 ID 打不到真卷影,但会被杀软行为防御当勒索行为记录)
+        if self._delete_hook(shadow_id):
+            return True
 
         script = (
             "try{Get-CimInstance Win32_ShadowCopy -Filter \"ID='" + shadow_id + "'\"|"

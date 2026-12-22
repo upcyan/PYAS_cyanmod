@@ -151,7 +151,9 @@ class ManifestFetchTests(unittest.TestCase):
         fake = Fake()
         app, _ = self.build(fake)
         result = app._fetch_update_manifest()
-        self.assertEqual(fake.calls, [self.jsdelivr_url()])
+        # 自建渠道启用时它是第一候选(此处未启用,过滤仅为兼容两种形态)
+        candidates = [c for c in fake.calls if not c.startswith('https://update.050709.xyz/pyas/')]
+        self.assertEqual(candidates, [self.jsdelivr_url()])
         self.assertEqual(result['latest'], 'v99.0.0-9')
         self.assertTrue(result['has_update'])
         self.assertEqual(result['via'], 'manifest')
@@ -172,7 +174,8 @@ class ManifestFetchTests(unittest.TestCase):
         fake = Fake(mirror0)
         app, _ = self.build(fake)
         result = app._fetch_update_manifest()
-        self.assertEqual(fake.calls, [self.jsdelivr_url(), mirror0])
+        candidates = [c for c in fake.calls if not c.startswith('https://update.050709.xyz/pyas/')]
+        self.assertEqual(candidates, [self.jsdelivr_url(), mirror0])
         self.assertEqual(result['latest'], 'v99.0.0-9')
 
     def test_manifest_mirrors_are_registered(self):

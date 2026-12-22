@@ -59,20 +59,21 @@ def register_session_mirrors(mirrors):
     return accepted
 
 
-# R2 自有分发渠道(Cloudflare 静态桶,自定义域名直链)。R2 不是前缀代理,
-# 不能拼 mirror+github-url;它按确定性布局直接托管对象:
+# 自建分发渠道(自有 VPS:HTTPS 静态托管,与 dateforshift 同一台服务器)。
+# 位置:全部渠道的最终兜底——GitHub 下载阶梯与 jsDelivr/raw 清单都不通时才启用。
+# 自建渠道不是前缀代理,不能拼 mirror+github-url;它按确定性布局直接托管对象:
 #   {base}/latest.json                    清单(no-cache,始终最新)
 #   {base}/releases/<tag>/<文件名>        安装包与 .sha256 旁路文件
-# 内置常量由发版烘焙;更新清单的 r2_base 字段也能在会话内激活(免发版接线)。
-R2_PUBLIC_BASE = ''
-_SESSION_R2_BASE = ''
+# 内置常量由发版烘焙;更新清单的 self_base 字段也能在会话内激活(免发版接线)。
+SELF_HOST_BASE = 'https://update.050709.xyz/pyas/'
+_SESSION_SELF_BASE = ''
 
-def register_session_r2_base(base):
-    """登记清单下发的 R2 公开源(会话级);空串/None=清除回落内置常量,非法值忽略。"""
-    global _SESSION_R2_BASE
+def register_session_self_base(base):
+    """登记清单下发的自建渠道公开源(会话级);空串/None=清除回落内置常量,非法值忽略。"""
+    global _SESSION_SELF_BASE
     candidate = str(base or '').strip()
     if not candidate:
-        _SESSION_R2_BASE = ''
+        _SESSION_SELF_BASE = ''
         return ''
     parsed = urlsplit(candidate)
     if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
@@ -80,20 +81,20 @@ def register_session_r2_base(base):
         return None
     if not candidate.endswith('/'):
         candidate += '/'
-    _SESSION_R2_BASE = candidate
+    _SESSION_SELF_BASE = candidate
     return candidate
 
-def active_r2_base():
-    """当前生效的 R2 公开源(清单会话注册优先于内置常量);空=未启用。"""
-    return _SESSION_R2_BASE or R2_PUBLIC_BASE
+def active_self_base():
+    """当前生效的自建渠道公开源(清单会话注册优先于内置常量);空=未启用。"""
+    return _SESSION_SELF_BASE or SELF_HOST_BASE
 
-def r2_manifest_url():
-    base = active_r2_base()
+def self_manifest_url():
+    base = active_self_base()
     return base + 'latest.json' if base else None
 
-def r2_object_urls(asset):
-    """R2 渠道的安装包/旁路文件直链;未启用或资产信息不完整返回 None。"""
-    base = active_r2_base()
+def self_object_urls(asset):
+    """自建渠道的安装包/旁路文件直链;未启用或资产信息不完整返回 None。"""
+    base = active_self_base()
     if not base:
         return None
     version, name = str(asset.get('version') or ''), str(asset.get('name') or '')
@@ -146,6 +147,13 @@ def normalize_asset(asset):
     return selected
 
 
+class _DownloadCancelled(Exception):
+    """用户请求取消;穿透续传轮次直接终止,不参与渠道/轮次重试。"""
+
+
+CANCELLED_MESSAGE = 'Update download cancelled by user'
+
+
 class UpdateDownloadManager:
     def __init__(self, user_path, fetch, emit, log, launcher=None, thread_factory=None):
         self.directory = os.path.realpath(os.path.join(user_path, 'Downloads'))
@@ -158,6 +166,17 @@ class UpdateDownloadManager:
         self.state = {'downloading': False, 'phase': 'empty', 'revision': 0}
         self.verified = None
         self.seen = set()
+        self._cancel_event = threading.Event()
+
+    def cancel(self, download_id=None):
+        """请求取消进行中的下载;生效时点是下一个分块/轮次边界(≤单次渠道超时)。"""
+        with self.lock:
+            if not self.state.get('downloading'):
+                return False
+            if download_id is not None and download_id != self.state.get('download_id'):
+                return False
+            self._cancel_event.set()
+            return True
 
     def select(self, asset):
         selected = normalize_asset(asset)
@@ -214,6 +233,7 @@ class UpdateDownloadManager:
             job = {'download_id': identifier, 'asset': asset}
             self.job = job
             self.verified = None
+            self._cancel_event.clear()
             state = self._packet_locked(job, 'downloading', received=0,
                 total=asset['size'], percent=0 if asset['size'] else -1, result=None)
             try:
@@ -231,19 +251,18 @@ class UpdateDownloadManager:
     def _open_stream(self, url, offset=0):
         """取安装包流;offset>0 时带 Range 请求断点续传。
 
-        渠道顺序:R2 自有渠道(启用时,确定性直链,不走镜像阶梯)→ 注入的
-        fetch 阶梯(生产环境 ToolsMixin._github_get:直连→系统代理→镜像)。
-        200 全量;offset>0 时 206 且 Content-Range 起点吻合为续传,200 视为
-        服务器忽略 Range(调用方须从零重写)。其余视为该渠道不可用,换下一个。
-        返回 (response, resumed)。
+        渠道顺序:注入的 fetch 阶梯(生产环境 ToolsMixin._github_get:直连→
+        系统代理→镜像)→ 自建渠道(启用时,确定性直链,不走镜像阶梯)作为
+        最终兜底。200 全量;offset>0 时 206 且 Content-Range 起点吻合为续传,
+        200 视为服务器忽略 Range(调用方须从零重写)。其余视为该渠道不可用,
+        换下一个。返回 (response, resumed)。
         """
         if offset < 0:
             offset = 0
-        targets = []
-        r2_urls = r2_object_urls(self.selection or {})
-        if r2_urls:
-            targets.append((r2_urls['installer'], False))
-        targets.append((url, True))
+        targets = [(url, True)]
+        self_urls = self_object_urls(self.selection or {})
+        if self_urls:
+            targets.append((self_urls['installer'], False))
         error = None
         for target, allow_mirrors in targets:
             kwargs = {'stream': True}
@@ -269,11 +288,11 @@ class UpdateDownloadManager:
         raise error if error else RuntimeError('update source unavailable')
 
     def _read_checksum(self, asset):
-        """读发布里的 .sha256 旁路文件得第二份校验码:R2 直链优先,其余走 fetch 阶梯。"""
-        targets = []
-        r2_urls = r2_object_urls(asset)
-        if r2_urls:
-            targets.append((r2_urls['sidecar'], False))
+        """读发布里的 .sha256 旁路文件得第二份校验码:fetch 阶梯在前,自建渠道直链最终兜底。"""
+        targets = [(asset['checksum_url'], True)]
+        self_urls = self_object_urls(asset)
+        if self_urls:
+            targets.append((self_urls['sidecar'], False))
         targets.append((asset['checksum_url'], True))
         error = None
         for target, allow_mirrors in targets:
@@ -336,6 +355,8 @@ class UpdateDownloadManager:
                 try:
                     if total and received >= total:
                         break
+                    if self._cancel_event.is_set():
+                        raise _DownloadCancelled(CANCELLED_MESSAGE)
                     response, resumed = self._open_stream(asset['url'], offset=received)
                     headers = getattr(response, 'headers', None) or {}
                     if resumed:
@@ -366,6 +387,8 @@ class UpdateDownloadManager:
                         for chunk in response.iter_content(chunk_size=65536):
                             if not chunk:
                                 continue
+                            if self._cancel_event.is_set():
+                                raise _DownloadCancelled(CANCELLED_MESSAGE)
                             stream.write(chunk)
                             received += len(chunk)
                             now = time.monotonic()
@@ -382,6 +405,8 @@ class UpdateDownloadManager:
                     # 收完整:响应留给外层 finally 关闭——旧契约(桥接侧回调、
                     # 守卫测试)依赖「完成发布之后才关闭」的时序
                     break
+                except _DownloadCancelled:
+                    raise  # 用户取消:不参与续传轮次,立即终止
                 except Exception as round_error:
                     self._close_quiet(response)
                     response = None

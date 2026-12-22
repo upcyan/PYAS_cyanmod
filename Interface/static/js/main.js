@@ -3390,6 +3390,7 @@ document.addEventListener('DOMContentLoaded', () => {
         updateModalState.revision = state.revision;
         updateModalState.phase = state.phase;
         updateModalState.downloading = state.phase === 'downloading' || state.phase === 'verifying';
+        updateModalState.cancelling = false;
         const installing = state.phase === 'installing' || state.phase === 'install_unknown';
         const intent = updateModalState.installIntent;
         if (intent && (state.phase === 'installer_finished' || state.phase === 'failed'
@@ -3404,12 +3405,24 @@ document.addEventListener('DOMContentLoaded', () => {
         if (install) install.disabled = !ready || unresolved;
         setModalElement('update_download_btn', !ready && !installing && !updateModalState.installIntent);
         const download = document.getElementById('update_download_btn');
-        if (download) download.disabled = updateModalState.downloading || unresolved || updateChecking;
+        // 下载/校验中:主按钮变「取消更新」(可点,确认后取消);其余阶段恢复「下載更新」
+        const cancelling = state.phase === 'downloading' || state.phase === 'verifying';
+        if (download) {
+            download.disabled = (!cancelling && (updateModalState.downloading || unresolved)) || updateChecking;
+            const labelKey = cancelling ? 'btn_cancel_update' : 'btn_download';
+            download.textContent = getMsg(labelKey);
+            download.dataset.i18n = labelKey;
+        }
         if (state.phase === 'downloading') setModalElement('update_modal_status', false);
         else if (state.phase === 'verifying') showUpdateStatus(updateText('verifying'));
         else if (unresolved) showUpdateStatus(updateText(state.phase === 'install_unknown' ? 'unknown' : 'installing'));
         else if (ready) showUpdateStatus(state.error || getMsg('msg_update_downloaded') + ' ' + result.path);
-        else if (state.phase === 'failed') showUpdateStatus(getMsg('msg_update_download_fail') + '\n' + String(result.error || state.error || ''));
+        else if (state.phase === 'failed') {
+            const errText = String(result.error || state.error || '');
+            // 后端取消的协议字符串与 PYAS_Updates.CANCELLED_MESSAGE 对应
+            if (errText === 'Update download cancelled by user') showUpdateStatus(getMsg('msg_update_cancelled'));
+            else showUpdateStatus(getMsg('msg_update_download_fail') + '\n' + errText);
+        }
         else showUpdateStatus(updateText('exited'));
         return true;
     };
@@ -3536,6 +3549,17 @@ document.addEventListener('DOMContentLoaded', () => {
         syncUpdateSweep();
     };
     window.updateDownloadState = state => applyDownloadState(state);
+    // 检查更新阶段事件(后端在 GitHub 阶梯全断、转试兜底渠道时推送 fallback):
+    // 以右下角小浮层 + 转圈动效呈现,消除「检查无反馈」的空窗期
+    const setCheckStage = message => {
+        const toast = document.getElementById('update_check_toast');
+        const text = document.getElementById('update_check_toast_text');
+        if (!toast || !text) return;
+        text.textContent = message || '';
+        toast.classList.toggle('hidden', !message);
+    };
+    window.updateCheckStage = payload => setCheckStage(getMsg(
+        payload?.stage === 'fallback' ? 'msg_check_stage_fallback' : 'msg_check_stage_github'));
     window.updateDownloadProgress = payload => applyDownloadState({ ...payload, phase: payload?.phase || 'downloading' });
     window.updateDownloadFinished = result => applyDownloadState({ ...result,
         phase: result?.phase || (result?.success ? 'ready' : 'failed'), result });
@@ -3546,8 +3570,25 @@ document.addEventListener('DOMContentLoaded', () => {
     };
     const downloadIdentity = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
     document.getElementById('update_download_btn')?.addEventListener('click', async () => {
+        if (!window.pywebview || updateChecking) return;
+        // 下载/校验中:按钮即「取消更新」;二次确认后请求后端取消
+        if (updateModalState.downloading
+                && (updateModalState.phase === 'downloading' || updateModalState.phase === 'verifying')) {
+            if (updateModalState.cancelling) return;
+            const confirmed = await updateRpc(() => window.pywebview.api.show_confirm(
+                getMsg('title_prompt'), getMsg('msg_cancel_update_confirm')));
+            if (!confirmed) return;
+            updateModalState.cancelling = true;
+            showUpdateStatus(getMsg('msg_update_cancelling'));
+            try {
+                await updateRpc(() => window.pywebview.api.cancel_update_download(updateModalState.downloadId));
+            } catch (error) {
+                if (!error?.cancelled) showUpdateStatus(updateText('unavailable'));
+            }
+            return;
+        }
         const asset = currentUpdateAsset();
-        if (!asset?.asset_id || !window.pywebview || updateModalState.downloading || updateChecking) return;
+        if (!asset?.asset_id || updateModalState.downloading) return;
         const view = updateModalState.view;
         const id = downloadIdentity();
         Object.assign(updateModalState, { downloadId: id, revision: -1, installerPath: null, installIntent: null });
@@ -3615,7 +3656,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const quick = document.getElementById('quick_update_btn');
         if (quick) { quick.disabled = true; quick.setAttribute('aria-busy', 'true'); }
         try {
-            const response = await updateRpc(() => window.pywebview.api.check_update(), 45000);
+            // 120 秒:检查要走满 GitHub 阶梯(直连/代理/镜像各 15s)再落到清单兜底,
+            // 网络受限环境下 45s 会在清单成功返回前被判超时
+            const response = await updateRpc(() => window.pywebview.api.check_update(), 120000);
             if (token !== updateCheck || view !== updateModalState.view) return;
             if (!response || response.error) await showUpdateError(updateErrorMessage(response || { error_code: 'invalid_response' }));
             else if (response.has_update || response.upstream?.has_update) await openUpdateModal(response);
@@ -3625,6 +3668,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } finally {
             if (token === updateCheck) {
                 updateChecking = false;
+                setCheckStage('');
                 if (quick) { quick.disabled = false; quick.removeAttribute('aria-busy'); }
                 const download = document.getElementById('update_download_btn');
                 if (download && !updateModalState.downloading && !updateModalState.installIntent) download.disabled = false;

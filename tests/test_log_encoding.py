@@ -1,4 +1,8 @@
-"""Real Windows PowerShell output and generated menu script regression checks."""
+"""Real Windows PowerShell output and generated menu script regression checks.
+
+生成脚本的端到端执行(PYAS_IT_MENU_INIT=1 显式开启)按生产命令原样
+`Bypass -File`;直接跑会触发杀软行为防御日志,默认跳过。
+"""
 import os
 import subprocess
 import tempfile
@@ -28,7 +32,13 @@ class LogEncodingTests(unittest.TestCase):
         self.assertIn('中文路径：测试', result.stdout)
         self.assertIn('拒绝访问：警告', result.stderr)
 
-    @unittest.skipUnless(os.name == 'nt', 'requires Windows PowerShell')
+    # 下面这条按生产文档原样执行 `Bypass -File`(build_menu.py 打印的安装命令),
+    # 但「%TEMP% 里的 ps1 + Bypass」正是杀软行为防御的投放特征
+    # (火绒「利用PowerShell执行可疑脚本」),全量跑测会写一条日志。
+    # 默认跳过;需要复核生成脚本参数解析时显式设 PYAS_IT_MENU_INIT=1。
+    @unittest.skipUnless(
+        os.name == 'nt' and os.environ.get('PYAS_IT_MENU_INIT') == '1',
+        'opt-in via PYAS_IT_MENU_INIT=1: Bypass + temp ps1 会触发杀软行为日志')
     def test_generated_defaults_resolve_after_param_without_registration(self):
         with tempfile.TemporaryDirectory(prefix='PYAS 中文菜单 ') as directory:
             root = Path(directory)

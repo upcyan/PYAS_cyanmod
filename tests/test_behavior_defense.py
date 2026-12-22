@@ -56,7 +56,8 @@ class LedgerTests(unittest.TestCase):
 
 
 class FakeVssRunner:
-    """假 PowerShell:按调用序返回递增的快照设备;delete 调用留痕。"""
+    """假 PowerShell:按调用序返回递增的快照设备;vssadmin 删除已经
+    delete_hook 注入出去,这里留痕的是 CIM 兜底删除。"""
 
     def __init__(self, fail=False, error_text="vss broken"):
         self.calls = []
@@ -106,6 +107,7 @@ class FakeDeviceLister:
 class SnapshotManagerTests(unittest.TestCase):
     def make(self, tmp, **kwargs):
         kwargs.setdefault("device_lister", FakeDeviceLister())
+        kwargs.setdefault("delete_hook", lambda _id: False)
         kwargs.setdefault("resolve_retries", 1)
         kwargs.setdefault("resolve_delay", 0.0)
         return VssSnapshotManager(
@@ -342,6 +344,7 @@ class SnapshotManagerTests(unittest.TestCase):
                 state_path=str(Path(tmp) / "vss_snapshots.json"),
                 runner=FakeVssRunner(),
                 device_lister=flaky,
+                delete_hook=lambda _id: False,
                 resolve_retries=3,
                 resolve_delay=0.0,
             )
@@ -361,6 +364,27 @@ class SnapshotManagerTests(unittest.TestCase):
 
             self.assertEqual(manager.create_if_due("C:", now=100.0), ("cooldown", None))
             self.assertEqual(runner.calls, [], "护栏期内不得再发起创建")
+
+    def test_delete_hook_receives_evicted_id(self):
+        """vssadmin 删除走 delete_hook 注入缝:hook 认账即短路,不发 CIM
+        兜底 —— 否则单元测试会向系统发出真实的删卷影命令(假 ID 打不中
+        真卷影,但会被杀软行为防御当勒索行为记录)。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = FakeVssRunner()
+            seen = []
+
+            def hook(sid):
+                seen.append(sid)
+                return True
+
+            manager = self.make(tmp, runner=runner, cooldown_seconds=0.0,
+                                history_keep=1, delete_hook=hook)
+
+            manager.create_if_due("C:", now=1.0)
+            manager.create_if_due("C:", now=2.0)  # 淘汰最旧一份
+
+            self.assertEqual(seen, ["shadow-id-1"])
+            self.assertEqual(runner.deleted, [], "hook 已认账,不得再走 CIM 兜底")
 
     def test_stale_result_files_purged_on_init(self):
         """进程在创建中途退出会留下结果文件;超时的残留在下次初始化清掉。"""

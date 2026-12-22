@@ -170,6 +170,31 @@ class UpdateProtocolTests(unittest.TestCase):
         self.assertFalse(self.manager.snapshot()['downloading'])
         self.assertEqual(self.manager.snapshot()['phase'], 'failed')
 
+    def test_user_cancel_aborts_download_and_cleans_part(self):
+        from PYAS_Updates import CANCELLED_MESSAGE
+        response = self.response()
+        def iter_content(chunk_size=65536):
+            yield self.payload[:10]
+            raise ConnectionError('mid-stream')
+        response.iter_content = iter_content
+        def fetch_side_effect(url, **kwargs):
+            self.assertTrue(self.manager.cancel())  # 分块边界前请求取消
+            return response
+        self.fetch.side_effect = fetch_side_effect
+        self.assertTrue(self.start()['started'])
+        self.manager._download(self.manager.job)
+        self.assertEqual(self.manager.snapshot()['phase'], 'failed')
+        self.assertEqual(self.manager.snapshot()['result']['error'], CANCELLED_MESSAGE)
+        self.assertEqual(self.fetch.call_count, 1)  # 取消不参与续传轮次
+        self.assertEqual(list(Path(self.temp.name).rglob('*.part')), [])
+        self.launcher.assert_not_called()
+
+    def test_cancel_is_rejected_when_idle_or_wrong_id(self):
+        self.assertFalse(self.manager.cancel())
+        self.assertTrue(self.start()['started'])
+        self.assertFalse(self.manager.cancel('b' * 32))  # download_id 不符
+        self.assertTrue(self.manager.cancel('a' * 32))
+
 class LatestCheckTests(unittest.TestCase):
     def test_state_read_does_not_wait_for_global_driver_configuration_lock(self):
         tree = ast.parse((ROOT / 'PYAS_Tools.py').read_text(encoding='utf-8'))
