@@ -2,6 +2,7 @@ from PYAS_WinAPI import iter_file_notifications
 from PYAS_Scheduler import TaskScheduler
 from PYAS_Diagnostics import log_exception
 from PYAS_Diagnostics import observe_future
+import msvcrt
 import os
 import time
 import threading
@@ -54,7 +55,30 @@ def looks_like_eicar(path):
     try:
         if os.path.getsize(path) > EICAR_PROBE_BYTES:
             return False
-        with open(path, 'rb') as stream:
+        # 旁路对每个不在后缀表里的小文件都会走到这里(temp 里的 json/lock/log
+        # 每天成千上万次)。Python open() 的共享模式不含 FILE_SHARE_DELETE,这几
+        # 毫秒的持有窗口会让同文件上的 unlink/rename 撞 EBUSY —— 实测静默锁死
+        # ZCode/workbuddy 的 json 锁文件(2026-12-25 排查)。与扫描主路径
+        # (_acquire_file_scan_gate)保持一致:共享删除,不放共享写。
+        ctypes.set_last_error(0)
+        handle = ctypes.windll.kernel32.CreateFileW(
+            str(path),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+        if not handle or handle == INVALID_HANDLE_VALUE:
+            return False
+        try:
+            descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        except OSError:
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return False
+        # fdopen 接管描述符所有权,close 时连带关闭底层句柄
+        with os.fdopen(descriptor, 'rb') as stream:
             sample = stream.read(EICAR_PROBE_BYTES)
     except OSError:
         return False
